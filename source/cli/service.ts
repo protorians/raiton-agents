@@ -1,0 +1,374 @@
+import fs from "node:fs"
+import path from "node:path"
+import {pathToFileURL} from "node:url"
+import {
+  CONTRACT_VERSION,
+  PRESETS,
+  RAITON_SUPPORTED_RANGE,
+  configPath,
+  loadProjectConfig,
+  presetConfig,
+  resolveAgentsConfig,
+  resolveCapabilities,
+  writeProjectConfig,
+  capabilitySummary,
+} from "../config.ts"
+import type {AgentDefinitionInput, AgentScenario, AgentsConfig, AgentsConfigInput, CapabilityId} from "../types.ts"
+import {MemoryAgentsAdapter} from "../adapters/memory.ts"
+import {AgentKernel, AgentRuntime, createAgentKernel} from "../kernel.ts"
+import {AgentError, isAgentError, AGENT_ERRORS} from "../errors.ts"
+import {FakeAgentModel} from "../models.ts"
+import {buildPlan, applyPlan, type Dialect, type Orm, type PersistencePlan} from "../persistence/generator.ts"
+
+export interface CliResult {
+  code: number
+  data?: unknown
+  message?: string
+}
+
+const EXIT = {success: 0, usage: 1, prerequisite: 2, conflict: 3, diagnostic: 4, refused: 5, internal: 10}
+
+function result(code: number, data?: unknown, message?: string): CliResult {
+  return {code, data, message}
+}
+
+function errorResult(error: unknown): CliResult {
+  if (isAgentError(error)) {
+    const code = error.status === 409 ? EXIT.conflict
+      : error.status === 500 ? EXIT.prerequisite
+        : error.status === 404 ? EXIT.usage
+          : EXIT.refused
+    return result(code, {error: true, ...error.toJSON()}, error.message)
+  }
+  const anyError = error as any
+  return result(EXIT.internal, {error: true, code: "AGENT_INTERNAL_ERROR", message: anyError?.message ?? String(error)}, anyError?.message ?? String(error))
+}
+
+function list(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String).flatMap(item => item.split(",")).map(item => item.trim()).filter(Boolean)
+  if (typeof value === "string") return value.split(",").map(item => item.trim()).filter(Boolean)
+  return []
+}
+
+function boolean(value: unknown, fallback = false): boolean {
+  if (value === undefined) return fallback
+  if (typeof value === "boolean") return value
+  return String(value) === "true" || String(value) === "1"
+}
+
+function write(workdir: string, relative: string, content: string, files: string[]): void {
+  const target = path.join(workdir, relative)
+  fs.mkdirSync(path.dirname(target), {recursive: true})
+  fs.writeFileSync(target, content, "utf-8")
+  files.push(relative)
+}
+
+function agentFileContent(name: string, options: Record<string, any>): string {
+  const tools = list(options.tools)
+  const className = `${name.split(/[-_]/).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join("")}Agent`
+  return `import {Agent, Tool} from "@raiton/agents"
+
+@Agent({
+  name: ${JSON.stringify(name)},
+  description: ${JSON.stringify(String(options.description ?? `Agent ${name}`))},
+  instructions: ${JSON.stringify(String(options.instructions ?? "Tu réponds de façon concise et factuelle. Utilise les outils autorisés lorsque c'est nécessaire."))},
+  tools: ${JSON.stringify(tools)},
+  budget: {maxSteps: ${Number(options.steps ?? 6)}, maxToolCalls: ${Number(options.toolCalls ?? 8)}},
+})
+export class ${className} {
+${tools.length === 0 ? "  // Ajoutez des méthodes décorées @Tool pour outiller cet agent.\n" : tools.map(tool => `  @Tool({
+    description: ${JSON.stringify(`Outil ${tool}`)},
+    inputSchema: {type: "object", properties: {query: {type: "string"}}, required: ["query"], additionalProperties: false},
+  })
+  async ${tool.replace(/[^a-zA-Z0-9_]/g, "_")}(input: {query: string}) {
+    return {query: input.query, tool: ${JSON.stringify(tool)}}
+  }
+`).join("\n")}}
+`
+}
+
+export class AgentsCliService {
+  constructor(private readonly workdir: string) {}
+
+  private async kernel(options: {config?: AgentsConfigInput} = {}): Promise<AgentKernel> {
+    const fileConfig = await loadProjectConfig(this.workdir)
+    const config = resolveAgentsConfig({...fileConfig, ...(options.config ?? {})})
+    const kernel = createAgentKernel(config, {adapter: new MemoryAgentsAdapter()})
+    AgentRuntime.use(kernel)
+    await kernel.seed()
+    return kernel
+  }
+
+  async init(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const preset = String(options.preset ?? "local")
+      if (!PRESETS.includes(preset as any)) {
+        return result(EXIT.usage, {error: true, code: AGENT_ERRORS.CONFIG_INVALID.code, available: PRESETS}, `Preset inconnu « ${preset} ».`)
+      }
+      const existing = configPath(this.workdir)
+      if (existing && !boolean(options.force) && !boolean(options.yes)) {
+        return result(EXIT.conflict, {
+          error: true,
+          code: "AGENT_GENERATION_CONFLICT",
+          file: path.relative(this.workdir, existing),
+        }, "Une configuration existe déjà. Relancez avec --yes ou --force pour la fusionner.")
+      }
+      const presetValues = presetConfig(preset as any)
+      const capabilities = options.capabilities
+        ? resolveCapabilities(list(options.capabilities))
+        : resolveCapabilities(presetValues.capabilities as CapabilityId[] | undefined)
+      const config: AgentsConfigInput = {
+        ...presetValues,
+        capabilities,
+        persistence: {
+          orm: options.orm ?? null,
+          dialect: options.dialect ?? "postgres",
+          directory: options.directory ?? "source/agents/persistence",
+        },
+      }
+      const resolved = resolveAgentsConfig(config)
+      const files: string[] = []
+      if (!boolean(options.dryRun)) {
+        writeProjectConfig(this.workdir, config)
+        files.push("raiton-agents.config.json")
+        if (!fs.existsSync(path.join(this.workdir, "main.console.ts"))) {
+          write(this.workdir, "main.console.ts", [
+            "import {defineCli} from \"raiton/core\"",
+            "",
+            "export default defineCli({",
+            "  packages: [\"@raiton/agents\"],",
+            "})",
+            "",
+          ].join("\n"), files)
+        }
+        if (!fs.existsSync(path.join(this.workdir, "raiton.config.ts")) && !fs.existsSync(path.join(this.workdir, "raiton.config.json"))) {
+          write(this.workdir, "raiton.config.ts", [
+            "/** Configuration Raiton générée par `raiton agent init`. */",
+            "export default {",
+            "  agents: {",
+            "    enabled: true,",
+            "    module: {",
+            `      mode: ${JSON.stringify(resolved.mode)},`,
+            `      capabilities: ${JSON.stringify(resolved.capabilities)},`,
+            `      defaultModel: ${JSON.stringify(resolved.defaultModel)},`,
+            "    },",
+            "  },",
+            "}",
+            "",
+          ].join("\n"), files)
+        }
+        if (!fs.existsSync(path.join(this.workdir, "source", "agents", "plugin.ts"))) {
+          write(this.workdir, "source/agents/plugin.ts", [
+            "import {AgentsPlugin} from \"@raiton/agents\"",
+            "",
+            "export {AgentsPlugin}",
+            "",
+          ].join("\n"), files)
+        }
+        if (!fs.existsSync(path.join(this.workdir, "agents", "assistant.agent.ts"))) {
+          write(this.workdir, "agents/assistant.agent.ts", agentFileContent("assistant", {
+            description: "Agent de démonstration",
+            tools: "lookup",
+            steps: 4,
+          }), files)
+        }
+        if (!fs.existsSync(path.join(this.workdir, "agents", "evals", "demo.json"))) {
+          write(this.workdir, "agents/evals/demo.json", `${JSON.stringify({
+            scenarios: [
+              {name: "salutation", goal: "Dis bonjour", expected: "bonjour"},
+            ],
+          }, null, 2)}\n`, files)
+        }
+        if (resolved.persistence.orm) {
+          const plan = buildPlan({
+            orm: resolved.persistence.orm as Orm,
+            dialect: resolved.persistence.dialect as Dialect,
+            directory: resolved.persistence.directory,
+          })
+          files.push(...applyPlan(plan, this.workdir))
+        }
+      }
+      return result(EXIT.success, {
+        preset,
+        mode: resolved.mode,
+        capabilities: resolved.capabilities,
+        contractVersion: CONTRACT_VERSION,
+        raiton: RAITON_SUPPORTED_RANGE,
+        files,
+        dryRun: boolean(options.dryRun),
+        goldenPath: [
+          "raiton agent doctor",
+          "raiton agent run assistant \"Dis bonjour\"",
+          "raiton agent eval assistant --dataset ./agents/evals/demo.json",
+        ],
+      }, `Initialisation terminée avec le preset « ${preset} ».`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async doctor(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      const report = await kernel.health()
+      return result(report.status === "unhealthy" ? EXIT.diagnostic : EXIT.success, report, report.status === "healthy" ? "Diagnostic sain." : `Diagnostic ${report.status}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async capabilities(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const config = resolveAgentsConfig(await loadProjectConfig(this.workdir))
+      const capabilities = capabilitySummary(config)
+      return result(EXIT.success, {
+        capabilities,
+        active: capabilities.filter(item => item.enabled).map(item => item.id),
+        implemented: capabilities.filter(item => item.implemented).map(item => item.id),
+      }, `${config.capabilities.length} capacité(s) active(s).`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async list(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      const agents = await kernel.listAgents({status: options.status as any})
+      return result(EXIT.success, agents, `${agents.length} agent(s).`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async new(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const name = String(options.name ?? "").trim()
+      if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(name)) {
+        return result(EXIT.usage, {error: true, code: AGENT_ERRORS.AGENT_INVALID.code, field: "name"}, "Nom invalide : utilisez des minuscules, des chiffres et des tirets.")
+      }
+      const relative = path.join("agents", `${name}.agent.ts`)
+      if (fs.existsSync(path.join(this.workdir, relative)) && !boolean(options.force)) {
+        return result(EXIT.conflict, {error: true, code: "AGENT_GENERATION_CONFLICT", file: relative}, "L'artifact existe déjà. Utilisez --force pour le remplacer.")
+      }
+      if (boolean(options.dryRun)) return result(EXIT.success, {file: relative, dryRun: true}, `Artifact simulé : ${relative}`)
+      const files: string[] = []
+      write(this.workdir, relative, agentFileContent(name, options), files)
+      return result(EXIT.success, {files, name}, `Artifact créé : ${relative}`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  private async resolveAgentFile(name: string, explicit?: string): Promise<string> {
+    if (explicit) {
+      const target = path.resolve(this.workdir, explicit)
+      if (!fs.existsSync(target)) throw new AgentError(AGENT_ERRORS.ARTIFACT_INVALID, {file: explicit})
+      return target
+    }
+    const candidates = [
+      path.join(this.workdir, "agents", `${name}.agent.ts`),
+      path.join(this.workdir, "source", "agents", `${name}.agent.ts`),
+      path.join(this.workdir, "agents", `${name}.ts`),
+    ]
+    const found = candidates.find(candidate => fs.existsSync(candidate))
+    if (!found) throw new AgentError(AGENT_ERRORS.ARTIFACT_INVALID, {agent: name, candidates: candidates.map(item => path.relative(this.workdir, item))})
+    return found
+  }
+
+  private async loadAgent(kernel: AgentKernel, name: string, file?: string): Promise<string> {
+    const target = await this.resolveAgentFile(name, file)
+    const module = await import(`${pathToFileURL(target).href}?t=${Date.now()}`)
+    const {agents} = await kernel.defineArtifact(module, path.relative(this.workdir, target))
+    if (agents.length === 0) throw new AgentError(AGENT_ERRORS.ARTIFACT_INVALID, {file: path.relative(this.workdir, target)})
+    return agents.some(agent => agent.name === name) ? name : agents[0].name
+  }
+
+  async run(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const name = String(options.agent ?? options.name ?? "assistant")
+      const goal = String(options.goal ?? "Dis bonjour")
+      const kernel = await this.kernel()
+      const resolved = await this.loadAgent(kernel, name, options.file)
+      const input = options.input ? JSON.parse(String(options.input)) : undefined
+      const outcome = await kernel.run(resolved, {
+        goal,
+        input,
+        principalId: options.principal ?? null,
+        tenantId: options.tenant ?? null,
+        actorId: options.actor ?? null,
+        scopes: list(options.scopes),
+        model: new FakeAgentModel(),
+      })
+      return result(outcome.run.status === "completed" ? EXIT.success : EXIT.refused, {
+        runId: outcome.run.id,
+        status: outcome.run.status,
+        result: outcome.result,
+        approvalId: outcome.approval?.id,
+        tokens: outcome.run.tokens,
+        cost: outcome.run.cost,
+        steps: outcome.steps.map(step => ({index: step.index, type: step.type, content: step.content})),
+      }, outcome.result ?? outcome.run.error ?? `Exécution ${outcome.run.status}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async inspect(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const runId = String(options.runId ?? options.id ?? "")
+      if (!runId) return result(EXIT.usage, {error: true, code: AGENT_ERRORS.RUN_NOT_FOUND.code}, "Identifiant de run requis.")
+      const kernel = await this.kernel()
+      const inspection = await kernel.inspect(runId)
+      return result(EXIT.success, inspection, `Run ${inspection.run.status}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async eval(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const name = String(options.agent ?? "assistant")
+      const dataset = options.dataset ? path.resolve(this.workdir, String(options.dataset)) : null
+      if (!dataset || !fs.existsSync(dataset)) {
+        return result(EXIT.usage, {error: true, code: AGENT_ERRORS.EVAL_DATASET_INVALID.code}, "Dataset JSON requis via --dataset.")
+      }
+      const scenarios = JSON.parse(fs.readFileSync(dataset, "utf-8")) as AgentScenario[] | {scenarios: AgentScenario[]}
+      const kernel = await this.kernel()
+      const resolved = await this.loadAgent(kernel, name, options.file)
+      const report = await kernel.evaluate(resolved, scenarios, {gate: boolean(options.gate, false)})
+      return result(report.status === "passed" ? EXIT.success : EXIT.refused, report, `Évaluation ${report.status} (score ${report.score.toFixed(2)}).`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async generate(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const plan: PersistencePlan = buildPlan({
+        orm: (options.orm ?? "generic") as Orm,
+        dialect: (options.dialect ?? "postgres") as Dialect,
+        directory: options.out ?? "source/agents/persistence",
+        tablePrefix: options.prefix ?? "",
+      })
+      const files = applyPlan(plan, this.workdir, boolean(options.dryRun))
+      return result(EXIT.success, {
+        orm: plan.orm,
+        dialect: plan.dialect,
+        directory: plan.directory,
+        files,
+        dryRun: boolean(options.dryRun),
+      }, `Plan de persistance ${plan.orm}/${plan.dialect} généré.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async serve(): Promise<CliResult> {
+    return result(EXIT.prerequisite, {
+      error: true,
+      code: AGENT_ERRORS.CAPABILITY_NOT_IMPLEMENTED.code,
+      hint: "Le serveur MCP agents sera livré avec la capacité mcp-server.",
+    }, "La capacité mcp-server n'est pas encore disponible dans cette révision.")
+  }
+}

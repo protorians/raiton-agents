@@ -98,14 +98,14 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           echo "tag=$dist_tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Publishing @raiton/ai@$version with dist-tag '$dist_tag'"
+          echo "Publishing @raiton/agents@$version with dist-tag '$dist_tag'"
 
       - name: Check if version is already published
         id: check
         env:
           VERSION: ${{ steps.dist.outputs.version }}
         run: |
-          if npm view "@raiton/ai@$VERSION" version >/dev/null 2>&1; then
+          if npm view "@raiton/agents@$VERSION" version >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Version $VERSION is already published on npm, skipping."
           else

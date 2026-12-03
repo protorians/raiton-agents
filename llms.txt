@@ -1,0 +1,92 @@
+# @raiton/agents — agent and LLM guide
+
+@raiton/agents is an agent-native runtime for Raiton. It turns `*.agent.ts`
+artifacts into versioned agents with bounded planning, schema-validated tools,
+memory, identity, human approvals, sandbox limits, redacted traces and
+evaluations.
+
+## Golden path (offline)
+
+```bash
+bun add @raiton/agents
+bunx raiton agent init --preset local
+bunx raiton agent doctor
+bunx raiton agent run assistant "Dis bonjour"
+bunx raiton agent eval assistant --dataset ./agents/evals/demo.json
+```
+
+No key, network or provider account is required with the bundled
+`FakeAgentModel`.
+
+## Package entry points
+
+- `@raiton/agents` — kernel, registry, runner, services, contracts, persistence.
+- `@raiton/agents/contracts` — CQRS, HTTP and event contracts.
+- `@raiton/agents/plugin` — `AgentsPlugin`, `agentsHealth`, `setAgentsAdapter`.
+- `@raiton/agents/decorators` — `@Agent`, `@Tool`, `@Memory`.
+- `@raiton/agents/cli` — standalone CLI.
+- `raiton/agents` Raiton config key and `raiton agent <command>` CLI namespace.
+
+## Core usage
+
+```ts
+import {AgentRuntime, createAgentKernel, FakeAgentModel, MemoryAgentsAdapter} from "@raiton/agents"
+
+const kernel = createAgentKernel({
+  mode: "single",
+  capabilities: ["definitions", "tools", "memory", "planning", "human-in-the-loop", "traces", "evals"],
+}, {
+  adapter: new MemoryAgentsAdapter(),
+  model: new FakeAgentModel([
+    {toolCall: {name: "lookup", arguments: {query: "Paris"}}},
+    {final: "Paris."},
+  ]),
+})
+AgentRuntime.use(kernel)
+```
+
+In a Raiton app, mount `AgentsPlugin`; it configures `AgentRuntime` once. Never
+build a second kernel inside a handler.
+
+## Invariants
+
+1. Tenant and principal are resolved server-side, never from a request body.
+2. No secret, token or raw PII in errors, events, traces or snapshots.
+3. Every run has explicit step, tool, token, cost and time limits.
+4. Sensitive tools suspend the run; approval is explicit and audited.
+5. Tool execution is authorized by definition, scopes and sandbox.
+6. A disabled capability mounts no route, command or tool.
+7. Memory and traces are isolated per tenant and principal.
+8. All surfaces delegate to the same service or CQRS handler.
+9. An unimplemented capability fails closed.
+10. The core never imports `@raiton/ai`, `knowledge`, `studio`, `vault` or `compliance`.
+
+## Commands
+
+```bash
+bun test tests          # 34 tests
+bun run typecheck       # tsc --noEmit
+bun source/bin/index.ts agent capabilities --json
+bun source/bin/index.ts agent generate --orm drizzle --dialect postgres --dry-run --json
+```
+
+## Adding a capability
+
+Add its definition and dependencies in `source/types.ts`, extend the adapter
+and memory adapter, add configuration and validation, implement the service,
+expose CQRS/HTTP/CLI surfaces, and add tests plus documentation. Enable it in
+`IMPLEMENTED_CAPABILITIES` only when the full path is covered.
+
+## Integrating @raiton/ai
+
+Use `createAiAgentModel({gateway: ai.gateway})`. The adapter is structural: it
+maps `messages` and `tools` and normalises `content`, `toolCalls`, `usage` and
+`cost`. No provider SDK is imported by @raiton/agents.
+
+## Boundaries
+
+- `@raiton/ai` owns models, prompts, embeddings and costs.
+- `@raiton/knowledge` owns vector retrieval.
+- `@raiton/workflow` owns durable sagas and long-running human tasks.
+- `@raiton/vault` and `@raiton/compliance` own secrets, retention and DSR.
+- Arbitrary code execution and browser automation are external, permissioned tools.

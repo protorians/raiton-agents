@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto"
 
 const SECRET_KEY = /(secret|token|password|passwd|api[-_]?key|authorization|credential|private[-_]?key)/i
-const SENSITIVE_VALUE = /(bearer\s+[a-z0-9._~+/=-]+|sk-[a-z0-9]{8,})/gi
+const SENSITIVE_VALUE = /(bearer\s+[a-z0-9._~+/=-]+|sk-[a-z0-9._-]{6,})/gi
 
 export function stableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value)

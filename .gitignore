@@ -141,5 +141,4 @@ vite.config.ts.timestamp-*
 # Raiton generated state (CLI commands are versioned)
 .raiton/*
 !.raiton/cli/
-specs/
-.specify/
+.tmp-agents-cli-*
