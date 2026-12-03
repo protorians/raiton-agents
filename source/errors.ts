@@ -5,6 +5,8 @@
  * flag, a French message (default), a remediation and a documentation anchor.
  * A public error never contains a secret, a token or raw PII.
  */
+import {redactValue} from "./utils/redact.ts"
+
 export interface AgentErrorDefinition {
   code: string
   status: number
@@ -122,7 +124,7 @@ export class AgentError extends Error {
       message: this.message,
       retryable: this.retryable,
       remediation: this.remediation,
-      ...(this.details ? {details: this.details} : {}),
+      ...(this.details ? {details: redactValue(this.details) as Record<string, unknown>} : {}),
       docsUrl: this.docsUrl,
     }
   }
