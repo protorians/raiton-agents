@@ -1,0 +1,280 @@
+import fs from "node:fs"
+import path from "node:path"
+import {pathToFileURL} from "node:url"
+import {
+  CAPABILITIES,
+  CAPABILITY_BY_CODE,
+  CAPABILITY_BY_ID,
+  CAPABILITY_DEFINITIONS,
+  IMPLEMENTED_CAPABILITIES,
+  type AgentMode,
+  type AgentsConfig,
+  type AgentsConfigInput,
+  type CapabilityId,
+  type CapabilityInput,
+  type PlanningStrategy,
+} from "./types.ts"
+import {AGENT_ERRORS, AgentError} from "./errors.ts"
+
+export const CONTRACT_VERSION = "1.0.0"
+export const RAITON_SUPPORTED_RANGE = ">=6.20.0-beta.41 <7.0.0"
+export const CONFIG_VERSION = 1
+export const CONFIG_FILE = "raiton-agents.config.json"
+
+export const PRESETS = ["local", "team", "regulated"] as const
+export type Preset = (typeof PRESETS)[number]
+
+const STRATEGIES: PlanningStrategy[] = ["react", "plan-execute", "router", "supervisor"]
+const MODES: AgentMode[] = ["single", "multi"]
+
+export const DEFAULT_AGENTS_CONFIG: AgentsConfig = {
+  mode: "single",
+  capabilities: [...IMPLEMENTED_CAPABILITIES],
+  defaultModel: "fake-agent",
+  planning: {
+    strategy: "react",
+    maxSteps: 8,
+    maxToolCalls: 16,
+    timeoutMs: 120_000,
+  },
+  budget: {
+    currency: "USD",
+  },
+  approval: {
+    requiredFor: [],
+    ttlSeconds: 3_600,
+    onExpiry: "cancel",
+  },
+  sandbox: {
+    allowedScopes: [
+      "agents:run",
+      "agents:read",
+      "agents:approve",
+      "agents:control",
+      "agents:replay",
+    ],
+    deniedTools: [],
+    maxConcurrency: 4,
+  },
+  memory: {
+    enabled: true,
+    longTerm: false,
+    maxRecords: 1_000,
+    ttlDays: 30,
+  },
+  traces: {
+    enabled: true,
+    redact: true,
+    retentionDays: 30,
+    captureRaw: false,
+  },
+  evals: {
+    datasetDir: "./agents/evals",
+    threshold: 0.8,
+    gate: true,
+  },
+  mcp: {
+    client: {servers: [], timeoutMs: 30_000},
+    server: {enabled: false, scopes: ["agents:read"]},
+  },
+  tools: {
+    autoDiscover: true,
+    allowExternal: false,
+    requireScopes: true,
+  },
+  persistence: {
+    orm: null,
+    directory: "source/database",
+    dialect: "postgres",
+  },
+}
+
+const PRESET_VALUES: Record<Preset, AgentsConfigInput> = {
+  local: {},
+  team: {
+    mode: "multi",
+    capabilities: [...IMPLEMENTED_CAPABILITIES],
+    approval: {requiredFor: [], ttlSeconds: 3_600, onExpiry: "cancel"},
+    sandbox: {...DEFAULT_AGENTS_CONFIG.sandbox, maxConcurrency: 16},
+    memory: {...DEFAULT_AGENTS_CONFIG.memory, longTerm: true},
+  },
+  regulated: {
+    mode: "multi",
+    capabilities: [...IMPLEMENTED_CAPABILITIES],
+    approval: {requiredFor: ["*"], ttlSeconds: 900, onExpiry: "cancel"},
+    sandbox: {...DEFAULT_AGENTS_CONFIG.sandbox, maxConcurrency: 8},
+    traces: {...DEFAULT_AGENTS_CONFIG.traces, retentionDays: 365, captureRaw: false},
+    memory: {...DEFAULT_AGENTS_CONFIG.memory, ttlDays: 365},
+  },
+}
+
+export function presetConfig(preset: Preset): AgentsConfigInput {
+  const value = PRESET_VALUES[preset]
+  return JSON.parse(JSON.stringify(value)) as AgentsConfigInput
+}
+
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function mergeDefined<T extends Record<string, any>>(base: T, patch?: Record<string, any>): T {
+  const result: Record<string, any> = {...base}
+  if (!patch) return result as T
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue
+    if (isPlainObject(value) && isPlainObject(base[key])) {
+      result[key] = mergeDefined(base[key], value)
+    } else {
+      result[key] = value
+    }
+  }
+  return result as T
+}
+
+export function normalizeCapability(input: CapabilityInput): CapabilityId {
+  const raw = String(input ?? "").trim().toLowerCase()
+  if (!raw) throw new AgentError(AGENT_ERRORS.CAPABILITY_UNKNOWN, {capability: input})
+  if ((CAPABILITIES as readonly string[]).includes(raw)) return raw as CapabilityId
+  const byCode = CAPABILITY_BY_CODE[raw]
+  if (byCode) return byCode.id
+  const byAlias = CAPABILITY_DEFINITIONS.find(definition =>
+    definition.aliases.some(alias => alias.toLowerCase() === raw),
+  )
+  if (byAlias) return byAlias.id
+  throw new AgentError(AGENT_ERRORS.CAPABILITY_UNKNOWN, {
+    capability: input,
+    available: CAPABILITIES,
+  })
+}
+
+export function resolveCapabilities(input: CapabilityInput[] = [...IMPLEMENTED_CAPABILITIES]): CapabilityId[] {
+  const selected = new Set<CapabilityId>()
+  const visit = (capability: CapabilityId): void => {
+    if (selected.has(capability)) return
+    selected.add(capability)
+    for (const dependency of CAPABILITY_BY_ID[capability].requires) visit(dependency)
+  }
+  for (const value of input) visit(normalizeCapability(value))
+  return CAPABILITIES.filter(capability => selected.has(capability))
+}
+
+export function validateCapabilityComposition(config: AgentsConfig): void {
+  for (const capability of config.capabilities) {
+    const definition = CAPABILITY_BY_ID[capability]
+    if (!definition) throw new AgentError(AGENT_ERRORS.CAPABILITY_UNKNOWN, {capability})
+    for (const dependency of definition.requires) {
+      if (!config.capabilities.includes(dependency)) {
+        throw new AgentError(AGENT_ERRORS.CAPABILITY_DEPENDENCY_MISSING, {
+          capability,
+          missing: dependency,
+        })
+      }
+    }
+    if (!IMPLEMENTED_CAPABILITIES.includes(capability)) {
+      throw new AgentError(AGENT_ERRORS.CAPABILITY_NOT_IMPLEMENTED, {
+        capability,
+        implemented: IMPLEMENTED_CAPABILITIES,
+      })
+    }
+  }
+}
+
+function assertRange(value: number, field: string, min: number, max: number): void {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field, value, min, max})
+  }
+}
+
+export function resolveAgentsConfig(input: AgentsConfigInput = {}): AgentsConfig {
+  const mode = input.mode ?? DEFAULT_AGENTS_CONFIG.mode
+  if (!MODES.includes(mode)) throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "mode", value: mode})
+
+  const config = mergeDefined(DEFAULT_AGENTS_CONFIG as any, input as any) as AgentsConfig
+  config.mode = mode
+  config.capabilities = resolveCapabilities(input.capabilities ?? DEFAULT_AGENTS_CONFIG.capabilities)
+
+  if (!STRATEGIES.includes(config.planning.strategy)) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "planning.strategy", value: config.planning.strategy})
+  }
+  assertRange(config.planning.maxSteps, "planning.maxSteps", 1, 100)
+  assertRange(config.planning.maxToolCalls, "planning.maxToolCalls", 0, 1_000)
+  assertRange(config.planning.timeoutMs, "planning.timeoutMs", 1_000, 3_600_000)
+  assertRange(config.approval.ttlSeconds, "approval.ttlSeconds", 30, 2_592_000)
+  if (!["cancel", "escalate"].includes(config.approval.onExpiry)) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "approval.onExpiry", value: config.approval.onExpiry})
+  }
+  assertRange(config.sandbox.maxConcurrency, "sandbox.maxConcurrency", 1, 1_000)
+  assertRange(config.memory.maxRecords, "memory.maxRecords", 0, 1_000_000)
+  assertRange(config.memory.ttlDays, "memory.ttlDays", 0, 3_650)
+  assertRange(config.traces.retentionDays, "traces.retentionDays", 0, 3_650)
+  assertRange(config.evals.threshold, "evals.threshold", 0, 1)
+  assertRange(config.mcp.client.timeoutMs, "mcp.client.timeoutMs", 100, 600_000)
+  if (!config.defaultModel.trim()) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "defaultModel"})
+  }
+  if (config.budget.maxTokens !== undefined) assertRange(config.budget.maxTokens, "budget.maxTokens", 0, 100_000_000)
+  if (config.budget.maxCost !== undefined) assertRange(config.budget.maxCost, "budget.maxCost", 0, 1_000_000)
+  validateCapabilityComposition(config)
+  return config
+}
+
+export function configPath(workdir: string): string | null {
+  const candidates = [
+    CONFIG_FILE,
+    "raiton.agents.json",
+  ]
+  for (const candidate of candidates) {
+    const target = path.join(workdir, candidate)
+    if (fs.existsSync(target)) return target
+  }
+  return null
+}
+
+export async function loadProjectConfig(workdir: string): Promise<AgentsConfigInput> {
+  const file = configPath(workdir)
+  if (file) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf-8"))
+      return isPlainObject(parsed) ? parsed : {}
+    } catch (error: any) {
+      throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {
+        file: path.relative(workdir, file),
+        message: error?.message ?? String(error),
+      })
+    }
+  }
+  for (const candidate of ["raiton.config.ts", "raiton.config.js", "raiton.config.mjs"]) {
+    const target = path.join(workdir, candidate)
+    if (!fs.existsSync(target)) continue
+    try {
+      const module = await import(pathToFileURL(target).href)
+      const value = module.default ?? module.config ?? {}
+      const agents = value.agents ?? value.agent ?? value.module
+      return isPlainObject(agents) ? agents : {}
+    } catch (error: any) {
+      throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {
+        file: candidate,
+        message: error?.message ?? String(error),
+      })
+    }
+  }
+  return {}
+}
+
+export async function loadResolvedConfig(workdir: string): Promise<AgentsConfig> {
+  return resolveAgentsConfig(await loadProjectConfig(workdir))
+}
+
+export function writeProjectConfig(workdir: string, config: AgentsConfigInput): string {
+  const target = path.join(workdir, CONFIG_FILE)
+  fs.writeFileSync(target, `${JSON.stringify(config, null, 2)}\n`, "utf-8")
+  return target
+}
+
+export function capabilitySummary(config: AgentsConfig): Array<{id: CapabilityId; enabled: boolean; implemented: boolean}> {
+  return CAPABILITIES.map(id => ({
+    id,
+    enabled: config.capabilities.includes(id),
+    implemented: IMPLEMENTED_CAPABILITIES.includes(id),
+  }))
+}
