@@ -17,7 +17,7 @@ import {
 import {AGENT_ERRORS, AgentError} from "./errors.ts"
 
 export const CONTRACT_VERSION = "2.0.0"
-export const RAITON_SUPPORTED_RANGE = ">=6.20.0-beta.41 <7.0.0"
+export const RAITON_SUPPORTED_RANGE = ">=6.20.1-beta.42 <7.0.0"
 export const CONFIG_VERSION = 1
 export const CONFIG_FILE = "raiton-agents.config.json"
 

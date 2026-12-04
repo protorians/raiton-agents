@@ -55,7 +55,7 @@
   },
   "devDependencies": {
     "@types/bun": "^1.4.2",
-    "raiton": "^6.20.0-beta.41",
+    "raiton": "^6.20.1-beta.42",
     "typescript": "^7.0.2"
   },
   "engines": {
@@ -64,7 +64,7 @@
   "license": "MIT",
   "peerDependencies": {
     "@raiton/ai": "^0.3.0",
-    "raiton": "^6.20.0-beta.41"
+    "raiton": "^6.20.1-beta.42"
   },
   "peerDependenciesMeta": {
     "@raiton/ai": {
