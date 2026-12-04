@@ -30,6 +30,9 @@ export class AgentMemory {
   async remember(input: MemoryInput): Promise<MemoryRecord> {
     const scope = scopeOf(input)
     this.assertEnabled(scope === "long-term")
+    if (this.config.mode === "multi" && input.tenantId === undefined) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "tenantId", operation: "memory.remember"})
+    }
     const tenantId = input.tenantId ?? null
     const principalId = input.principalId ?? null
     const existing = await this.adapter.memories.findOne({
@@ -75,6 +78,9 @@ export class AgentMemory {
   async recall(query: MemoryQuery): Promise<MemoryRecord[]> {
     const scope = query.scope
     this.assertEnabled(scope === "long-term")
+    if (this.config.mode === "multi" && query.tenantId === undefined) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "tenantId", operation: "memory.recall"})
+    }
     const where: Partial<MemoryRecord> = {
       agentId: query.agentId,
       principalId: query.principalId ?? null,
@@ -90,15 +96,27 @@ export class AgentMemory {
     return records.filter(record => !record.expiresAt || record.expiresAt > new Date().toISOString())
   }
 
-  async forget(id: string): Promise<boolean> {
+  async forget(id: string, context: {tenantId?: string | null; principalId?: string | null} = {}): Promise<boolean> {
     this.assertEnabled()
+    if (this.config.mode === "multi" && context.tenantId === undefined) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "tenantId", operation: "memory.forget"})
+    }
     const record = await this.adapter.memories.findById(id)
     if (!record) throw new AgentError(AGENT_ERRORS.MEMORY_RECORD_NOT_FOUND, {id})
+    if (context.tenantId !== undefined && (record.tenantId ?? null) !== (context.tenantId ?? null)) {
+      throw new AgentError(AGENT_ERRORS.MEMORY_RECORD_NOT_FOUND, {id})
+    }
+    if (context.principalId !== undefined && (record.principalId ?? null) !== (context.principalId ?? null)) {
+      throw new AgentError(AGENT_ERRORS.MEMORY_RECORD_NOT_FOUND, {id})
+    }
     return this.adapter.memories.delete(id)
   }
 
   async clear(agentId: string, scope?: MemoryRecord["scope"], context: {tenantId?: string | null; principalId?: string | null} = {}): Promise<number> {
     this.assertEnabled()
+    if (this.config.mode === "multi" && context.tenantId === undefined) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "tenantId", operation: "memory.clear"})
+    }
     const where: Partial<MemoryRecord> = {
       agentId,
       tenantId: context.tenantId ?? null,

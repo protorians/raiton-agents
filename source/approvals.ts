@@ -6,12 +6,17 @@ import type {
   JsonObject,
 } from "./types.ts"
 import {AGENT_ERRORS, AgentError} from "./errors.ts"
+import {hashValue} from "./utils/redact.ts"
 
 export interface ApprovalInput {
   runId: string
   agentId: string
+  agentVersion?: number | null
   stepId?: string | null
   toolName: string
+  toolVersion?: string | null
+  toolHash?: string | null
+  schemaHash?: string | null
   args: JsonObject
   requestedBy?: string | null
   tenantId?: string | null
@@ -33,8 +38,13 @@ export class ApprovalService {
     return this.adapter.approvals.create({
       runId: input.runId,
       agentId: input.agentId,
+      agentVersion: input.agentVersion ?? null,
       stepId: input.stepId ?? null,
       toolName: input.toolName,
+      toolVersion: input.toolVersion ?? null,
+      toolHash: input.toolHash ?? null,
+      schemaHash: input.schemaHash ?? null,
+      argsHash: hashValue(input.args),
       args: input.args,
       status: "pending",
       requestedBy: input.requestedBy ?? null,
@@ -47,17 +57,28 @@ export class ApprovalService {
     } as any)
   }
 
-  async get(id: string): Promise<ApprovalRequest> {
+  async get(id: string, context: {tenantId?: string | null} = {}): Promise<ApprovalRequest> {
+    if (this.config.mode === "multi" && context.tenantId === undefined) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "tenantId", operation: "approval"})
+    }
     const approval = await this.adapter.approvals.findById(id)
     if (!approval) throw new AgentError(AGENT_ERRORS.APPROVAL_NOT_FOUND, {approvalId: id})
+    if (context.tenantId !== undefined && (approval.tenantId ?? null) !== (context.tenantId ?? null)) {
+      throw new AgentError(AGENT_ERRORS.APPROVAL_NOT_FOUND, {approvalId: id})
+    }
     return approval
   }
 
-  async pendingForRun(runId: string): Promise<ApprovalRequest[]> {
-    return this.adapter.approvals.findMany({runId, status: "pending"}, {orderBy: "createdAt", order: "asc"})
+  async pendingForRun(runId: string, tenantId?: string | null): Promise<ApprovalRequest[]> {
+    const where: Partial<ApprovalRequest> = {runId, status: "pending"}
+    if (tenantId !== undefined) where.tenantId = tenantId
+    return this.adapter.approvals.findMany(where, {orderBy: "createdAt", order: "asc"})
   }
 
   async listPending(filter: {tenantId?: string | null; agentId?: string} = {}): Promise<ApprovalRequest[]> {
+    if (this.config.mode === "multi" && filter.tenantId === undefined) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "tenantId", operation: "approval.list"})
+    }
     const where: Partial<ApprovalRequest> = {status: "pending"}
     if (filter.tenantId !== undefined) where.tenantId = filter.tenantId
     if (filter.agentId) where.agentId = filter.agentId
@@ -65,16 +86,35 @@ export class ApprovalService {
   }
 
   async decide(id: string, input: ApprovalDecision): Promise<ApprovalRequest> {
-    const approval = await this.get(id)
-    if (input.tenantId !== undefined && (approval.tenantId ?? null) !== (input.tenantId ?? null)) {
-      throw new AgentError(AGENT_ERRORS.APPROVAL_NOT_FOUND, {approvalId: id})
+    if (this.config.mode === "multi" && !input.decidedBy) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "decidedBy", operation: "approval.decide"})
     }
+    const approval = await this.get(id, {tenantId: input.tenantId})
     if (approval.status !== "pending") {
+      // Idempotent replay of the same decision; an opposite decision is a conflict.
+      if (approval.status === input.decision) return approval
+      if (approval.status === "expired") {
+        throw new AgentError(AGENT_ERRORS.APPROVAL_EXPIRED, {approvalId: id, expiresAt: approval.expiresAt})
+      }
       throw new AgentError(AGENT_ERRORS.APPROVAL_ALREADY_DECIDED, {approvalId: id, status: approval.status})
     }
     if (approval.expiresAt <= new Date().toISOString()) {
       await this.adapter.approvals.update(id, {status: "expired"})
       throw new AgentError(AGENT_ERRORS.APPROVAL_EXPIRED, {approvalId: id, expiresAt: approval.expiresAt})
+    }
+    if (
+      !this.config.approval.allowSelfApproval
+      && input.decidedBy
+      && approval.requestedBy
+      && input.decidedBy === approval.requestedBy
+    ) {
+      throw new AgentError(AGENT_ERRORS.SELF_APPROVAL_DENIED, {approvalId: id})
+    }
+    if (
+      approval.argsHash
+      && approval.argsHash !== hashValue(approval.args)
+    ) {
+      throw new AgentError(AGENT_ERRORS.APPROVAL_BINDING_MISMATCH, {approvalId: id, field: "argsHash"})
     }
     const updated = await this.adapter.approvals.update(id, {
       status: input.decision,

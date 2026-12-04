@@ -5,10 +5,8 @@
 **English** | [Français](./README.fr.md)
 
 **Family**: AI & Agents  
-**Wave**: Wave 1 — Agent-native  
-**Priority**: P0  
-**Status**: foundation implemented (`0.1.0`) — definitions, tools, memory, planning, identity, human-in-the-loop, sandbox, traces and evals  
-**Target framework**: Raiton `6.20.0-beta.41` (`>=6.20.0-beta.41 <7.0.0`)
+**Target framework**: Raiton `6.20.0-beta.41` (`>=6.20.0-beta.41 <7.0.0`)  
+**Contract**: `2.0.0` — see the [2.0 migration guide](./docs/migration-2.0.md)
 
 ## Role
 
@@ -28,7 +26,7 @@ bunx raiton agent eval assistant --dataset ./agents/evals/demo.json
 
 ## Capabilities
 
-| Capability | Status in `0.1.0` | Description |
+| Capability | Status in `0.3.0` | Description |
 |---|---|---|
 | `foundation` | ✅ | Kernel, validated configuration, memory adapter, plugin, health and migrations. |
 | `definitions` | ✅ | `*.agent.ts` artifacts, `@Agent`/`@Tool`/`@Memory`, immutable versions and harvester. |
@@ -40,12 +38,13 @@ bunx raiton agent eval assistant --dataset ./agents/evals/demo.json
 | `sandbox` | ✅ | Tool denylist, scope limits, budgets, timeouts and kill switch. |
 | `traces` | ✅ | Timestamped timeline, redaction, cost and structural comparison. |
 | `evals` | ✅ | Scenario datasets, deterministic scores and a CI gate. |
-| `handoff` | 🚧 | Multi-agent handoff contract. |
-| `delegation` | 🚧 | On-behalf-of, consent and delegated scopes. |
-| `mcp-client` | 🚧 | External MCP server consumption. |
-| `mcp-server` | 🚧 | Expose agents as scoped MCP tools. |
+| `handoff` | ✅ | Bounded multi-agent handoff, cycle detection, explicit budget transfer and parent/child trace link. |
+| `delegation` | ✅ | On-behalf-of token exchange, audience, reduced scopes, expiry and replay protection. |
+| `mcp-client` | ✅ | Trusted external MCP servers, allowlisted transports/tools, quotas, schema pinning and drift blocking. |
+| `mcp-server` | ✅ | Expose `agent.run`, `inspect`, `list`, `approve`, `cancel` and `replay` as scoped MCP tools. |
 
-Enabling a capability that is not implemented yet fails closed at startup with `AGENT-1004_CAPABILITY_NOT_IMPLEMENTED`.
+Every capability requires an explicit implementation and adapter support. An incomplete or unknown
+capability fails closed at startup with a stable code and an actionable remediation.
 
 ## Define an agent
 
@@ -122,14 +121,84 @@ if (pending.run.status === "awaiting_approval") {
 ```
 
 Denial, expiry and cancellation are audited. The run keeps its steps and trace at every suspension point.
+Approval decisions are bound to the tool name, version, schema hash, argument hash and tenant; a change
+invalidates the request (`AGENT-4014_APPROVAL_BINDING_MISMATCH`).
+
+## Multi-agent handoff
+
+```ts
+const parent = await kernel.run("planner", {goal: "Prépare le dossier"})
+const {handoff, child} = await kernel.handoff(parent.run.id, {
+  target: "researcher",
+  goal: "Vérifie les sources",
+  budgetMode: "transfer",
+})
+```
+
+Depth is bounded by `handoff.maxDepth`, cycles are rejected, the budget is transferred or shared
+explicitly, and the parent trace contains a `handoff` step linked to the child run. The failure owner
+(`parent` or `child`) is recorded on every handoff.
+
+## Delegation (on-behalf-of)
+
+```ts
+const {token, claims} = await kernel.delegate({
+  subjectId: "alice",
+  scopes: ["tools:read"],
+  subjectScopes: ["tools:read", "agents:run"],
+  ttlSeconds: 300,
+})
+const outcome = await kernel.run("researcher", {
+  goal: "Lis le dossier",
+  principalId: "alice",
+  delegationToken: token,
+})
+```
+
+Tokens carry an issuer, audience, reduced scopes, expiration and a single-use `jti`. Only a hash is
+persisted. Effective scopes are the intersection of the principal, agent identity, definition and
+delegation scopes. An expired, replayed or out-of-audience token is refused and audited. In
+production, inject a stable signing key (`delegationSigningKey`) from `@raiton/vault`; the default
+random key is process-local and intended for tests and single-process demos.
+
+## MCP client and server
+
+```ts
+const kernel = createAgentKernel(config, {
+  mcpTransports: [new MemoryMcpTransport({catalog: {tools, call}})],
+})
+await kernel.trustMcpServer({name: "catalog", transport: "memory", allowedTools: ["lookup"]})
+await kernel.registerMcpTools("catalog")
+await kernel.run("researcher", {goal: "Capitale ?"}) // tool name: catalog.lookup
+```
+
+An MCP server is never contacted before trust registration, transport allowlisting, tool
+allowlisting and schema pinning. A schema drift blocks the call (`AGENT-4029_MCP_SCHEMA_DRIFT`).
+Quotas, scopes and tenant isolation apply to every invocation. Tool results remain untrusted data.
+
+When `mcp.server.enabled` is true, `raiton agent serve` returns the manifest and the runtime exposes
+`agent.run`, `agent.inspect`, `agent.list`, `agent.approve`, `agent.cancel` and `agent.replay` as
+scoped MCP tools. Each call reuses the same CQRS handler and guards as REST and CLI.
+
+## Replay
+
+```ts
+const strict = await kernel.replay(runId, {mode: "strict"}) // no provider or tool call
+const live = await kernel.replay(runId, {mode: "live"})     // documented non-determinism
+```
+
+Strict replay restores recorded model responses, tool results and approval decisions, verifies
+pinned agent/tool/model versions and fails on any unexplained divergence
+(`AGENT-5008_REPLAY_MISMATCH`). Live replay lists its non-determinism manifest and never pretends to
+be identical. The original run is never modified.
 
 ## Surfaces
 
-- **REST**: `/agents/health`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`.
-- **CQRS**: `agent.run`, `agent.approve`, `agent.cancel`, `agent.replay`, `agent.eval`, `agent.inspect`, `agent.trace`, `agent.list`, `agent.runs`, `agent.approvals`.
-- **CLI**: `raiton agent init|doctor|capabilities|list|new|run|inspect|eval|generate|serve`.
+- **REST**: `/agents/health`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`, `/agents/handoff`, `/agents/handoffs`, `/agents/delegations`, `/agents/mcp/servers`, `/agents/mcp/discover`, `/agents/mcp/call`.
+- **CQRS**: `agent.run`, `agent.approve`, `agent.cancel`, `agent.replay`, `agent.eval`, `agent.inspect`, `agent.trace`, `agent.list`, `agent.runs`, `agent.approvals`, `agent.handoff`, `agent.delegate`, `agent.delegate.revoke`, `agent.mcp.trust`, `agent.mcp.discover`, `agent.mcp.call`, `agent.mcp.servers`.
+- **CLI**: `raiton agent init|doctor|capabilities|list|new|run|inspect|eval|replay|handoff|delegate|revoke-delegation|generate|mcp trust|mcp discover|mcp call|mcp list|serve`.
 - **Studio**: resources are generated from the same contracts (planned with the Studio module).
-- **MCP**: `agent.run`, `agent.inspect`, `agent.list`, `agent.approve`, `agent.cancel`, `agent.replay` (planned with `mcp-server`).
+- **MCP server**: `agent.run`, `agent.inspect`, `agent.list`, `agent.approve`, `agent.cancel`, `agent.replay`, with `agents:*` scopes and rate limiting.
 
 ## Repository map
 
@@ -140,15 +209,18 @@ Denial, expiry and cancellation are audited. The run keeps its steps and trace a
 | `source/kernel.ts` | `AgentKernel`, services, health and `AgentRuntime`. |
 | `source/registry.ts` | Definitions, immutable versions and publishing. |
 | `source/tools.ts` | Tool registration, authorization, schema validation and execution. |
-| `source/runner.ts` | Bounded planning loop, approvals, budgets, replay. |
+| `source/runner.ts` | Bounded planning loop, approvals, budgets, strict/live replay. |
 | `source/memory.ts`, `identity.ts`, `approvals.ts` | Memory, identity/sandbox and approval services. |
+| `source/handoff.ts`, `delegation.ts` | Bounded multi-agent handoff and on-behalf-of tokens. |
+| `source/mcp-client.ts`, `mcp-server.ts` | Trusted MCP client and scoped agent-as-MCP server. |
+| `source/replay.ts` | Deterministic replay plan from recorded traces. |
 | `source/traces.ts`, `evals.ts` | Redacted traces and evaluation gate. |
 | `source/decorators.ts` | `@Agent`, `@Tool`, `@Memory` and artifact harvesting. |
 | `source/cqrs/`, `controllers/`, `http/` | One handler per action, shared by every surface. |
 | `source/cli/`, `commands/` | Golden path and administration. |
 | `source/persistence/` | Canonical entities, SQL plan and adapter skeleton. |
+| `source/adapters/sql.ts` | Reference SQL adapter over an injected query/execute driver. |
 | `tests/` | Configuration, runtime, security, CLI and export tests. |
-| `specs/001-agents-foundation/` | SpecKit specification and quality checklist. |
 
 ## Invariants
 
@@ -162,24 +234,52 @@ Denial, expiry and cancellation are audited. The run keeps its steps and trace a
 8. All surfaces delegate to the same service or CQRS handler.
 9. Memory and traces are isolated per tenant and principal.
 10. An unimplemented capability fails closed rather than degrading silently.
+11. A run has a single writer through a CAS lease; a lost lease fails explicitly.
+12. Traces are append-only revisions with a content hash; a rewrite is detected.
+13. Untrusted tool, memory and MCP outputs are data, never system instructions.
+
+## Trusted context (CQRS)
+
+CQRS and CLI surfaces never trust `tenantId`, `principalId`, `actorId` or
+`scopes` from a payload. Without a trusted resolver they reject those fields
+(`AGENT-1009_SCOPE_ESCALATION_BLOCKED`) and, in multi-tenant mode, refuse the
+operation. Supply the authenticated context explicitly:
+
+```ts
+createAgentKernel(config, {
+  resolveContext: (payload) => ({
+    tenantId: currentTenant(),
+    principalId: currentPrincipal(),
+    actorId: currentPrincipal(),
+    scopes: currentPrincipalScopes(),
+  }),
+})
+```
+
+Effective scopes are the intersection of the principal mandate, the agent
+identity and the definition ceiling. A client field is never additive.
+
+## Execution hardening
+
+- `maxSteps` counts model turns; trace lines are capped by `traces.maxSteps`.
+- Budget is reserved before a paid model or tool call and reconciled after.
+  `traces.maxSteps` and `tools.promptInjection` (`block`, `flag`, `off`) are
+  configurable.
+- The execution timeout excludes approval waiting (`activeMs`); approvals have
+  their own expiry.
+- Approval decisions are bound to tool name, version, schema hash, argument hash
+  and tenant, and are re-authorized on resume with the original budget.
+- Kill switches are checked before every model turn and every tool call.
+- Traces are append-only: each record is a new `version` with `previousTraceId`
+  and `contentHash`; tampering raises `AGENT-5009_TRACE_HASH_MISMATCH`.
 
 ## Commands
 
 ```bash
-bun test tests          # 34 tests
+bun test tests          # 73 tests
 bun run typecheck       # tsc --noEmit
 bun source/bin/index.ts agent capabilities --json
 bun source/bin/index.ts agent init --dry-run --json
-```
-
-## Specifications
-
-The foundation specification follows the SpecKit template and lives in [`specs/001-agents-foundation/spec.md`](./specs/001-agents-foundation/spec.md).
-
-```bash
-$speckit-clarify specs/001-agents-foundation/spec.md
-$speckit-plan specs/001-agents-foundation/spec.md
-$speckit-tasks specs/001-agents-foundation/spec.md
 ```
 
 ## Boundaries

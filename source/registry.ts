@@ -104,12 +104,25 @@ export class AgentRegistry {
     })
   }
 
+  private async findByName(name: string, tenantId?: string | null): Promise<AgentDefinition | null> {
+    if (tenantId === undefined) {
+      return this.adapter.agents.findOne({name})
+    }
+    const scoped = await this.adapter.agents.findOne({name, tenantId: tenantId ?? null})
+    if (scoped) return scoped
+    // A global definition (tenant null) is usable by any tenant.
+    return tenantId === null ? null : this.adapter.agents.findOne({name, tenantId: null})
+  }
+
   async define(input: AgentDefinitionInput): Promise<AgentDefinition> {
     if (!this.supports("definitions")) {
       throw new AgentError(AGENT_ERRORS.CAPABILITY_DEPENDENCY_MISSING, {capability: "definitions"})
     }
     const resolved = this.resolveInput(input)
-    const existing = await this.adapter.agents.findOne({name: resolved.name})
+    const existing = await this.adapter.agents.findOne({
+      name: resolved.name,
+      tenantId: resolved.tenantId ?? null,
+    } as Partial<AgentDefinition>)
     if (!existing) {
       const definition = await this.adapter.agents.create({
         ...resolved,
@@ -141,8 +154,8 @@ export class AgentRegistry {
     })
   }
 
-  async publish(nameOrId: string, publishedBy?: string | null): Promise<AgentDefinition> {
-    const definition = await this.get(nameOrId)
+  async publish(nameOrId: string, publishedBy?: string | null, tenantId?: string | null): Promise<AgentDefinition> {
+    const definition = await this.get(nameOrId, undefined, tenantId)
     const updated = await this.adapter.agents.update(definition.id, {status: "active"})
     if (!updated) throw new AgentError(AGENT_ERRORS.AGENT_NOT_FOUND, {agent: nameOrId})
     const version = await this.adapter.versions.findOne({agentId: definition.id, version: definition.version})
@@ -158,51 +171,66 @@ export class AgentRegistry {
     return updated
   }
 
-  async retire(nameOrId: string): Promise<AgentDefinition> {
-    const definition = await this.get(nameOrId)
+  async retire(nameOrId: string, tenantId?: string | null): Promise<AgentDefinition> {
+    const definition = await this.get(nameOrId, undefined, tenantId)
     const updated = await this.adapter.agents.update(definition.id, {status: "retired"})
     if (!updated) throw new AgentError(AGENT_ERRORS.AGENT_NOT_FOUND, {agent: nameOrId})
     return updated
   }
 
-  async get(nameOrId: string, version?: number): Promise<AgentDefinition> {
+  private assertTenant(definition: AgentDefinition, tenantId?: string | null): void {
+    if (tenantId === undefined) return
+    // A tenant-null definition is a shared artifact; a tenant-specific one is
+    // only visible to its own tenant.
+    if (definition.tenantId != null && definition.tenantId !== tenantId) {
+      // Same refusal as a missing resource: never reveal another tenant's id.
+      throw new AgentError(AGENT_ERRORS.AGENT_NOT_FOUND, {agent: definition.name})
+    }
+  }
+
+  async get(nameOrId: string, version?: number, tenantId?: string | null): Promise<AgentDefinition> {
     let definition: AgentDefinition | null = null
     if (version !== undefined) {
       const record = await this.adapter.versions.findOne({
-        ...(await this.agentIdFor(nameOrId)),
+        ...(await this.agentIdFor(nameOrId, tenantId)),
         version,
       })
       if (!record) throw new AgentError(AGENT_ERRORS.AGENT_VERSION_NOT_FOUND, {agent: nameOrId, version})
+      this.assertTenant(record.snapshot, tenantId)
       return record.snapshot
     }
     definition = await this.adapter.agents.findById(nameOrId)
-    if (!definition) definition = await this.adapter.agents.findOne({name: nameOrId})
+    if (definition) this.assertTenant(definition, tenantId)
+    if (!definition) definition = await this.findByName(nameOrId, tenantId)
     if (!definition) throw new AgentError(AGENT_ERRORS.AGENT_NOT_FOUND, {agent: nameOrId})
     return definition
   }
 
-  private async agentIdFor(nameOrId: string): Promise<{agentId: string}> {
+  private async agentIdFor(nameOrId: string, tenantId?: string | null): Promise<{agentId: string}> {
     const byId = await this.adapter.agents.findById(nameOrId)
     if (byId) return {agentId: byId.id}
-    const byName = await this.adapter.agents.findOne({name: nameOrId})
+    const byName = await this.findByName(nameOrId, tenantId)
     if (byName) return {agentId: byName.id}
     throw new AgentError(AGENT_ERRORS.AGENT_NOT_FOUND, {agent: nameOrId})
   }
 
   async list(filter: {status?: AgentStatus; tenantId?: string | null} = {}): Promise<AgentDefinition[]> {
+    if (this.config.mode === "multi" && filter.tenantId === undefined) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "tenantId", operation: "agent.list"})
+    }
     const where: Record<string, unknown> = {}
     if (filter.status) where.status = filter.status
     if (filter.tenantId !== undefined) where.tenantId = filter.tenantId
     return this.adapter.agents.findMany(where as Partial<AgentDefinition>, {orderBy: "createdAt", order: "asc"})
   }
 
-  async history(nameOrId: string): Promise<AgentVersion[]> {
-    const {agentId} = await this.agentIdFor(nameOrId)
+  async history(nameOrId: string, tenantId?: string | null): Promise<AgentVersion[]> {
+    const {agentId} = await this.agentIdFor(nameOrId, tenantId)
     return this.adapter.versions.findMany({agentId}, {orderBy: "version", order: "asc"})
   }
 
-  async requireRunnable(nameOrId: string): Promise<AgentDefinition> {
-    const definition = await this.get(nameOrId)
+  async requireRunnable(nameOrId: string, tenantId?: string | null): Promise<AgentDefinition> {
+    const definition = await this.get(nameOrId, undefined, tenantId)
     if (definition.status === "retired") {
       throw new AgentError(AGENT_ERRORS.AGENT_RETIRED, {agent: definition.name})
     }

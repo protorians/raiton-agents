@@ -1,6 +1,6 @@
 {
   "name": "@raiton/agents",
-  "version": "0.0.1",
+  "version": "0.3.0",
   "description": "Agent-native runtime for the Raiton framework: deployable agent artifacts, tools, memory, planning, identity, approvals, traces and evals.",
   "repository": {
     "type": "git",
@@ -24,6 +24,8 @@
     "./cli": "./source/bin/index.ts",
     "./commands/*": "./source/commands/*.ts",
     "./decorators": "./source/decorators.ts",
+    "./adapters/memory": "./source/adapters/memory.ts",
+    "./adapters/sql": "./source/adapters/sql.ts",
     "./persistence": "./source/persistence/generator.ts",
     "./commands/definitions": "./source/commands/definitions.ts"
   },
@@ -36,7 +38,6 @@
     "main.console.ts",
     "README.md",
     "README.fr.md",
-    "README.en.md",
     "CHANGELOG.md",
     "docs",
     "llms.txt",
@@ -62,7 +63,7 @@
   },
   "license": "MIT",
   "peerDependencies": {
-    "@raiton/ai": "^0.1.0",
+    "@raiton/ai": "^0.3.0",
     "raiton": "^6.20.0-beta.41"
   },
   "peerDependenciesMeta": {

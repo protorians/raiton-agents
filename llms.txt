@@ -2,7 +2,8 @@
 
 @raiton/agents is an agent-native runtime for Raiton. It turns `*.agent.ts`
 artifacts into versioned agents with bounded planning, schema-validated tools,
-memory, identity, human approvals, sandbox limits, redacted traces and
+memory, multi-agent handoff, on-behalf-of delegation, identity, human approvals,
+MCP client/server, sandbox limits, redacted traces, strict/live replay and
 evaluations.
 
 ## Golden path (offline)
@@ -34,7 +35,7 @@ import {AgentRuntime, createAgentKernel, FakeAgentModel, MemoryAgentsAdapter} fr
 
 const kernel = createAgentKernel({
   mode: "single",
-  capabilities: ["definitions", "tools", "memory", "planning", "human-in-the-loop", "traces", "evals"],
+  capabilities: ["definitions", "tools", "memory", "planning", "handoff", "identity", "delegation", "human-in-the-loop", "mcp-client", "mcp-server", "traces", "evals"],
 }, {
   adapter: new MemoryAgentsAdapter(),
   model: new FakeAgentModel([
@@ -60,15 +61,36 @@ build a second kernel inside a handler.
 8. All surfaces delegate to the same service or CQRS handler.
 9. An unimplemented capability fails closed.
 10. The core never imports `@raiton/ai`, `knowledge`, `studio`, `vault` or `compliance`.
+11. Handoff depth is bounded, cycles are rejected and budgets are never silently duplicated.
+12. Delegation tokens carry audience, reduced scopes, expiry and single-use replay protection.
+13. MCP servers are trusted, allowlisted, quota-limited and blocked on schema drift.
+14. Strict replay never calls a provider or a tool and fails on unexplained divergence.
+15. CQRS rejects client `tenantId`, `principalId`, `actorId` and `scopes`; supply `resolveContext`.
+16. Effective scopes are the intersection of the principal mandate, agent identity and definition ceiling.
+17. Runs use a CAS lease; budget is reserved before paid calls and `maxSteps` counts model turns.
+18. Approval decisions bind tool version, schema hash, argument hash and tenant, and are idempotent.
+19. Traces are append-only revisions with content hashes; rewrites raise `AGENT-5009_TRACE_HASH_MISMATCH`.
+20. Tool, memory and MCP outputs are untrusted data, never system instructions.
 
 ## Commands
 
 ```bash
-bun test tests          # 34 tests
+bun test tests          # 73 tests
 bun run typecheck       # tsc --noEmit
 bun source/bin/index.ts agent capabilities --json
+bun source/bin/index.ts agent replay <runId> --mode strict --json
+bun source/bin/index.ts agent handoff <runId> researcher --json
+bun source/bin/index.ts agent delegate alice --scopes tools:read --json
+bun source/bin/index.ts agent mcp trust catalog --tools lookup --json
 bun source/bin/index.ts agent generate --orm drizzle --dialect postgres --dry-run --json
 ```
+
+## Extension points
+
+- `AgentModel` — provider-agnostic model contract (`FakeAgentModel`, `createAiAgentModel`).
+- `AgentsAdapter` — persistence contract (`MemoryAgentsAdapter`, `SqlAgentsAdapter`, generated ORM adapters).
+- `McpTransport` — trusted MCP transport (`MemoryMcpTransport` for tests; host-provided HTTP/SSE/stdio).
+- `HandoffService`, `DelegationService`, `McpClientService`, `McpServerService` — optional surfaces wired by the kernel.
 
 ## Adding a capability
 

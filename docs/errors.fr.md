@@ -1,5 +1,7 @@
 # Catalogue d’erreurs — @raiton/agents
 
+[English](./errors.md) | **Français**
+
 Chaque erreur publique porte un code stable, un statut HTTP, un message en français, une remédiation et une ancre de documentation. Une erreur publique ne contient jamais de secret, de jeton ou de donnée personnelle brute.
 
 ## Configuration et socle
@@ -14,6 +16,7 @@ Chaque erreur publique porte un code stable, un statut HTTP, un message en fran�
 | `AGENT-1006_MIGRATION_PENDING` | 503 | non | Une migration est en attente. | Exécuter la migration en environnement contrôlé. |
 | `AGENT-1007_DUPLICATE_PACKAGE` | 500 | non | Deux copies du module ou du framework sont présentes. | Dédupliquer les dépendances et reconstruire le graphe. |
 | `AGENT-1008_CONFIG_VERSION_UNSUPPORTED` | 500 | non | La version de configuration n'est pas supportée. | Suivre le guide de migration. |
+| `AGENT-1009_SCOPE_ESCALATION_BLOCKED` | 403 | non | Un champ client a tenté d'élargir les scopes. | Retirer le champ client ; les scopes sont résolus côté serveur. |
 
 ## Définitions et versions
 
@@ -53,6 +56,27 @@ Chaque erreur publique porte un code stable, un statut HTTP, un message en fran�
 | `AGENT-4008_IDEMPOTENCY_CONFLICT` | 409 | non | La clé d'idempotence est déjà utilisée avec une charge différente. | Utiliser une nouvelle clé ou rejouer la requête d'origine. |
 | `AGENT-4009_HANDOFF_INVALID` | 422 | non | Le contrat de passage entre agents est invalide. | Vérifier l'agent cible, son scope et son contrat d'entrée. |
 | `AGENT-4010_RUN_CANCELLED` | 409 | non | L'exécution a été annulée. | Relancer une nouvelle exécution si nécessaire. |
+| `AGENT-4011_BUDGET_RESERVATION_FAILED` | 402 | non | La réservation de budget n'a pas pu être accordée. | Relever le budget ou réduire le périmètre du handoff. |
+| `AGENT-4012_RUN_LEASE_LOST` | 409 | non | Le writer a perdu son lease. | Reprendre ou clôturer explicitement l'exécution. |
+| `AGENT-4013_RUN_NOT_RESUMABLE` | 409 | non | L'état persisté ne permet pas une reprise sûre. | Créer une nouvelle exécution ou inspecter la trace. |
+| `AGENT-4014_APPROVAL_BINDING_MISMATCH` | 409 | non | L'approbation ne correspond plus à l'action exacte. | Créer une nouvelle demande d'approbation. |
+| `AGENT-4015_SELF_APPROVAL_DENIED` | 403 | non | L'auto-approbation est interdite par défaut. | Faire décider l'action par un autre principal. |
+| `AGENT-4016_TOOL_VERSION_DRIFT` | 409 | non | La version ou le hash d'outil a changé. | Réenregistrer l'outil et recréer la demande. |
+| `AGENT-4017_TOOL_OUTPUT_INVALID` | 502 | non | Le résultat d'outil ne respecte pas son schéma de sortie. | Corriger l'outil ou son schéma de sortie. |
+| `AGENT-4018_CONTEXT_LIMIT_EXCEEDED` | 413 | non | Le contexte dépasse le plafond autorisé. | Réduire l'entrée ou activer une politique de troncature. |
+| `AGENT-4019_PROMPT_INJECTION_BLOCKED` | 422 | non | Le guardrail a bloqué une sortie non fiable. | Inspecter la source et assainir la donnée. |
+| `AGENT-4020_RATE_LIMITED` | 429 | oui | Le quota ou la limite de débit est atteint. | Réduire la cadence ou relever la limite explicitement. |
+| `AGENT-4021_HANDOFF_DEPTH_EXCEEDED` | 422 | non | La profondeur maximale de handoff est dépassée. | Réduire la chaîne de délégation ou relever maxDepth. |
+| `AGENT-4022_HANDOFF_CYCLE_DETECTED` | 422 | non | Un cycle de handoff a été détecté. | Cibler un agent hors de la chaîne d'ascendance. |
+| `AGENT-4023_DELEGATION_TOKEN_INVALID` | 401 | non | Le jeton de délégation est invalide. | Émettre un nouveau jeton via l'échange autorisé. |
+| `AGENT-4024_DELEGATION_TOKEN_EXPIRED` | 401 | non | Le jeton de délégation a expiré. | Émettre un nouveau jeton avec une durée adaptée. |
+| `AGENT-4025_DELEGATION_AUDIENCE_MISMATCH` | 403 | non | Le jeton de délégation ne cible pas l'audience demandée. | Émettre un jeton pour l'audience correcte. |
+| `AGENT-4026_DELEGATION_REPLAY` | 409 | non | Le jeton de délégation a déjà été consommé. | Émettre un nouveau jeton à usage unique. |
+| `AGENT-4027_MCP_SERVER_NOT_TRUSTED` | 403 | non | Le serveur MCP n'est pas approuvé. | Enregistrer le serveur dans le registre de confiance. |
+| `AGENT-4028_MCP_TOOL_NOT_ALLOWED` | 403 | non | L'outil MCP n'est pas dans l'allowlist du serveur. | Ajouter l'outil à l'allowlist ou retirer l'appel. |
+| `AGENT-4029_MCP_SCHEMA_DRIFT` | 409 | non | Le schéma de l'outil MCP a dérivé depuis la découverte. | Réapprouver le serveur et republier ses outils. |
+| `AGENT-4030_MCP_QUOTA_EXCEEDED` | 429 | oui | Le quota du serveur MCP est atteint. | Réduire la cadence ou relever le quota. |
+| `AGENT-4031_MCP_TRANSPORT_DENIED` | 403 | non | Le transport MCP n'est pas autorisé. | Utiliser un transport présent dans mcp.client.allowedTransports. |
 
 ## Identité, approbations et traces
 
@@ -66,6 +90,8 @@ Chaque erreur publique porte un code stable, un statut HTTP, un message en fran�
 | `AGENT-5006_APPROVAL_DENIED` | 403 | non | L'action a été refusée par l'approbateur. | Modifier l'objectif ou demander une nouvelle approbation. |
 | `AGENT-5007_TRACE_NOT_FOUND` | 404 | non | La trace demandée est introuvable. | Vérifier l'identifiant de run ou activer la capacité traces. |
 | `AGENT-5008_REPLAY_MISMATCH` | 409 | non | Le replay diffère de la trajectoire d'origine. | Comparer les versions d'agent, d'outils et de modèle. |
+| `AGENT-5009_TRACE_HASH_MISMATCH` | 409 | non | La trace ne correspond plus à son hash attendu. | Restaurer la trace d'origine ou ouvrir un incident. |
+| `AGENT-5010_AUDIT_CHAIN_BROKEN` | 500 | non | La chaîne de preuve d'audit est interrompue. | Vérifier les écritures d'audit et ouvrir un incident. |
 
 ## Mémoire
 
@@ -80,11 +106,14 @@ Chaque erreur publique porte un code stable, un statut HTTP, un message en fran�
 |---|---|---|---|---|
 | `AGENT-7001_EVAL_DATASET_INVALID` | 422 | non | Le jeu de scénarios d'évaluation est invalide. | Vérifier le format JSON et les champs obligatoires. |
 | `AGENT-7002_EVAL_GATE_FAILED` | 422 | non | La porte d'évaluation bloque le déploiement. | Corriger les scénarios fautifs ou réviser le seuil avec preuve. |
+| `AGENT-7003_EVAL_BASELINE_MISSING` | 422 | non | Aucune baseline versionnée n'est disponible. | Publier une baseline avant d'activer la porte. |
 
 ## Sécurité
 
 | Code | HTTP | Réessayable | Message | Remédiation |
 |---|---|---|---|---|
 | `AGENT-9001_SECRET_LEAK_BLOCKED` | 500 | non | Une donnée sensible a été bloquée avant publication. | Masquer la donnée à la source et vérifier la politique de trace. |
+| `AGENT-9002_PII_REDACTION_FAILED` | 500 | non | Le masquage a échoué ; la publication est bloquée. | Corriger la politique de masquage et rejouer. |
+| `AGENT-9003_EGRESS_DENIED` | 403 | non | Un outil a tenté un accès réseau non déclaré. | Déclarer l'egress de l'outil ou retirer l'appel. |
 | `AGENT-9999_INTERNAL_ERROR` | 500 | oui | Une erreur interne inattendue est survenue. | Consulter les logs masqués et ouvrir un incident. |
 

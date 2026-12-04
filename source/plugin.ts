@@ -8,7 +8,7 @@ import type {PluginScope} from "raiton/core"
 import type {AgentsAdapter, AgentsConfigInput, AgentsHealthReport} from "./types.ts"
 import {MemoryAgentsAdapter} from "./adapters/memory.ts"
 import {AgentKernel, AgentRuntime} from "./kernel.ts"
-import {loadProjectConfig, resolveAgentsConfig, validateCapabilityComposition} from "./config.ts"
+import {CONTRACT_VERSION, loadProjectConfig, resolveAgentsConfig, validateCapabilityComposition} from "./config.ts"
 import {AGENT_EVENTS} from "./events.ts"
 import {AGENT_ERRORS, AgentError} from "./errors.ts"
 
@@ -94,7 +94,7 @@ export class AgentsPlugin {
       await kernel.logEvent("AgentStarted", {
         capabilities: config.capabilities,
         adapter: kernel.adapter.name,
-        contractVersion: "1.0.0",
+        contractVersion: CONTRACT_VERSION,
       }, {})
     })
 
@@ -118,7 +118,7 @@ export async function agentsHealth(kernel: AgentKernel | null = AgentRuntime.cur
       mode: "single",
       adapter: "none",
       capabilities: [],
-      contractVersion: "1.0.0",
+      contractVersion: CONTRACT_VERSION,
       migrations: {applied: 0, pending: ["kernel"]},
       agents: {total: 0, active: 0},
       checks: [{

@@ -18,6 +18,9 @@ no durable workflow engine.
 | `source/registry.ts` | Definitions, immutable versions, publishing and artifact harvesting. |
 | `source/tools.ts` | Tool registration, authorization, schema validation and execution. |
 | `source/runner.ts` | Bounded ReAct loop, approvals, budgets, cancellation and replay. |
+| `source/handoff.ts`, `delegation.ts` | Bounded handoff, cycle detection, budget transfer and on-behalf-of tokens. |
+| `source/mcp-client.ts`, `mcp-server.ts` | Trusted MCP client and scoped agent-as-MCP server. |
+| `source/replay.ts` | Deterministic replay plan built from recorded traces. |
 | `source/memory.ts`, `identity.ts`, `approvals.ts` | Memory, identity/sandbox and approvals. |
 | `source/traces.ts`, `evals.ts` | Redacted traces and evaluation gates. |
 | `source/decorators.ts` | `@Agent`, `@Tool`, `@Memory` and harvest. |
@@ -30,7 +33,8 @@ no durable workflow engine.
 ## Non-negotiable rules
 
 1. **No secret or raw PII** in logs, errors, events, traces or snapshots.
-2. **Tenant server-side only.** Ignore or reject a client-provided tenant.
+2. **Tenant, principal, actor and scopes server-side only.** Ignore or reject
+   client-provided identity and audit the attempt.
 3. **No provider SDK import in the core.** The runtime depends on `AgentModel`.
 4. **No implicit approval.** A sensitive tool always suspends the run.
 5. **No tool execution without authorization.** Check definition, scopes and sandbox first.

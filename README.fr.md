@@ -5,10 +5,8 @@
 [English](./README.md) | **Français**
 
 **Famille** : IA & Agents  
-**Vague** : Vague 1 — Agent-native  
-**Priorité** : P0  
-**Statut** : socle implémenté (`0.1.0`) — définitions, outils, mémoire, planification, identité, approbations humaines, bac à sable, traces et évaluations  
-**Framework cible** : Raiton `6.20.0-beta.41` (`>=6.20.0-beta.41 <7.0.0`)
+**Framework cible** : Raiton `6.20.0-beta.41` (`>=6.20.0-beta.41 <7.0.0`)  
+**Contrat** : `2.0.0` — voir le [guide de migration 2.0](./docs/migration-2.0.fr.md)
 
 ## Rôle
 
@@ -28,7 +26,7 @@ bunx raiton agent eval assistant --dataset ./agents/evals/demo.json
 
 ## Capacités
 
-| Capacité | Statut en `0.1.0` | Description |
+| Capacité | Statut en `0.3.0` | Description |
 |---|---|---|
 | `foundation` | ✅ | Noyau, configuration validée, adaptateur mémoire, plugin, diagnostic et migrations. |
 | `definitions` | ✅ | Artifacts `*.agent.ts`, `@Agent`/`@Tool`/`@Memory`, versions immuables et harvester. |
@@ -40,12 +38,13 @@ bunx raiton agent eval assistant --dataset ./agents/evals/demo.json
 | `sandbox` | ✅ | Liste de refus, limites de scopes, budgets, timeouts et arrêt d'urgence. |
 | `traces` | ✅ | Timeline horodatée, masquage, coût et comparaison structurelle. |
 | `evals` | ✅ | Datasets de scénarios, scores déterministes et porte CI. |
-| `handoff` | 🚧 | Contrat de passage entre agents. |
-| `delegation` | 🚧 | On-behalf-of, consentement et scopes délégués. |
-| `mcp-client` | 🚧 | Consommation de serveurs MCP externes. |
-| `mcp-server` | 🚧 | Exposition des agents comme outils MCP scopés. |
+| `handoff` | ✅ | Passage multi-agent borné, détection de cycle, transfert explicite du budget et lien parent/enfant. |
+| `delegation` | ✅ | Échange on-behalf-of, audience, scopes réduits, expiration et protection contre le rejeu. |
+| `mcp-client` | ✅ | Serveurs MCP approuvés, transports/outils allowlistés, quotas, épinglage et blocage de dérive. |
+| `mcp-server` | ✅ | Exposition de `agent.run`, `inspect`, `list`, `approve`, `cancel` et `replay` comme outils MCP scopés. |
 
-Activer une capacité non encore implémentée échoue au démarrage avec `AGENT-1004_CAPABILITY_NOT_IMPLEMENTED` (fail-closed).
+Chaque capacité exige une implémentation explicite et le support de l'adaptateur. Une capacité
+incomplète ou inconnue échoue au démarrage avec un code stable et une remédiation (fail-closed).
 
 ## Définir un agent
 
@@ -122,14 +121,85 @@ if (pending.run.status === "awaiting_approval") {
 ```
 
 Le refus, l'expiration et l'annulation sont audités. Le run conserve ses étapes et sa trace à chaque point de suspension.
+La décision d'approbation est liée au nom, à la version, au hash de schéma, au hash d'arguments et au
+tenant ; toute modification l'invalide (`AGENT-4014_APPROVAL_BINDING_MISMATCH`).
+
+## Handoff multi-agent
+
+```ts
+const parent = await kernel.run("planner", {goal: "Prépare le dossier"})
+const {handoff, child} = await kernel.handoff(parent.run.id, {
+  target: "researcher",
+  goal: "Vérifie les sources",
+  budgetMode: "transfer",
+})
+```
+
+La profondeur est bornée par `handoff.maxDepth`, les cycles sont refusés, le budget est transféré ou
+partagé explicitement et la trace parente contient une étape `handoff` liée au run enfant. Le
+propriétaire de l'échec (`parent` ou `child`) est enregistré.
+
+## Délégation on-behalf-of
+
+```ts
+const {token, claims} = await kernel.delegate({
+  subjectId: "alice",
+  scopes: ["tools:read"],
+  subjectScopes: ["tools:read", "agents:run"],
+  ttlSeconds: 300,
+})
+const outcome = await kernel.run("researcher", {
+  goal: "Lis le dossier",
+  principalId: "alice",
+  delegationToken: token,
+})
+```
+
+Le jeton porte un émetteur, une audience, des scopes réduits, une expiration et un `jti` à usage
+unique. Seul un hash est persisté. Les scopes effectifs sont l'intersection des scopes du principal,
+de l'identité d'agent, de la définition et de la délégation. Un jeton expiré, rejoué ou hors audience
+est refusé et audité. En production, injectez une clé de signature stable (`delegationSigningKey`)
+depuis `@raiton/vault` ; la clé aléatoire par défaut est locale au processus et réservée aux tests.
+
+## Client et serveur MCP
+
+```ts
+const kernel = createAgentKernel(config, {
+  mcpTransports: [new MemoryMcpTransport({catalog: {tools, call}})],
+})
+await kernel.trustMcpServer({name: "catalog", transport: "memory", allowedTools: ["lookup"]})
+await kernel.registerMcpTools("catalog")
+await kernel.run("researcher", {goal: "Capitale ?"}) // outil : catalog.lookup
+```
+
+Un serveur MCP n'est jamais contacté avant l'enregistrement de confiance, l'allowlist de transport,
+l'allowlist d'outils et l'épinglage du schéma. Une dérive bloque l'appel
+(`AGENT-4029_MCP_SCHEMA_DRIFT`). Quotas, scopes et isolation tenant s'appliquent à chaque invocation.
+Les résultats d'outils restent des données non fiables.
+
+Quand `mcp.server.enabled` est vrai, `raiton agent serve` retourne le manifeste et le runtime expose
+`agent.run`, `agent.inspect`, `agent.list`, `agent.approve`, `agent.cancel` et `agent.replay` comme
+outils MCP scopés. Chaque appel réutilise le même handler CQRS et les mêmes gardes que REST et CLI.
+
+## Replay
+
+```ts
+const strict = await kernel.replay(runId, {mode: "strict"}) // aucun appel fournisseur ou outil
+const live = await kernel.replay(runId, {mode: "live"})     // non-déterminisme documenté
+```
+
+Le replay strict restitue les réponses de modèle, les résultats d'outils et les décisions
+d'approbation enregistrés, vérifie les versions épinglées et échoue sur toute divergence non
+expliquée (`AGENT-5008_REPLAY_MISMATCH`). Le replay live expose son manifeste de non-déterminisme et
+ne prétend jamais être identique. Le run d'origine n'est jamais modifié.
 
 ## Surfaces
 
-- **REST** : `/agents/health`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`.
-- **CQRS** : `agent.run`, `agent.approve`, `agent.cancel`, `agent.replay`, `agent.eval`, `agent.inspect`, `agent.trace`, `agent.list`, `agent.runs`, `agent.approvals`.
-- **CLI** : `raiton agent init|doctor|capabilities|list|new|run|inspect|eval|generate|serve`.
+- **REST** : `/agents/health`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`, `/agents/handoff`, `/agents/handoffs`, `/agents/delegations`, `/agents/mcp/servers`, `/agents/mcp/discover`, `/agents/mcp/call`.
+- **CQRS** : `agent.run`, `agent.approve`, `agent.cancel`, `agent.replay`, `agent.eval`, `agent.inspect`, `agent.trace`, `agent.list`, `agent.runs`, `agent.approvals`, `agent.handoff`, `agent.delegate`, `agent.delegate.revoke`, `agent.mcp.trust`, `agent.mcp.discover`, `agent.mcp.call`, `agent.mcp.servers`.
+- **CLI** : `raiton agent init|doctor|capabilities|list|new|run|inspect|eval|replay|handoff|delegate|revoke-delegation|generate|mcp trust|mcp discover|mcp call|mcp list|serve`.
 - **Studio** : ressources générées depuis les contrats (avec le module Studio).
-- **MCP** : `agent.run`, `agent.inspect`, `agent.list`, `agent.approve`, `agent.cancel`, `agent.replay` (avec `mcp-server`).
+- **Serveur MCP** : `agent.run`, `agent.inspect`, `agent.list`, `agent.approve`, `agent.cancel`, `agent.replay`, avec scopes `agents:*` et limitation de débit.
 
 ## Architecture
 
@@ -140,15 +210,18 @@ Le refus, l'expiration et l'annulation sont audités. Le run conserve ses étape
 | `source/kernel.ts` | `AgentKernel`, services, diagnostic et `AgentRuntime`. |
 | `source/registry.ts` | Définitions, versions immuables et publication. |
 | `source/tools.ts` | Enregistrement, autorisation, validation et exécution des outils. |
-| `source/runner.ts` | Boucle de planification bornée, approbations, budgets, replay. |
+| `source/runner.ts` | Boucle de planification bornée, approbations, budgets, replay strict/live. |
 | `source/memory.ts`, `identity.ts`, `approvals.ts` | Mémoire, identité/bac à sable et approbations. |
+| `source/handoff.ts`, `delegation.ts` | Handoff multi-agent borné et jetons on-behalf-of. |
+| `source/mcp-client.ts`, `mcp-server.ts` | Client MCP de confiance et serveur d'agents scopé. |
+| `source/replay.ts` | Plan de replay déterministe depuis les traces enregistrées. |
 | `source/traces.ts`, `evals.ts` | Traces masquées et porte d'évaluation. |
 | `source/decorators.ts` | `@Agent`, `@Tool`, `@Memory` et harvesting. |
 | `source/cqrs/`, `controllers/`, `http/` | Un handler par action, partagé par toutes les surfaces. |
 | `source/cli/`, `commands/` | Golden path et administration. |
 | `source/persistence/` | Entités canoniques, plan SQL et squelette d'adaptateur. |
+| `source/adapters/sql.ts` | Adaptateur SQL de référence sur un driver query/execute injecté. |
 | `tests/` | Configuration, runtime, sécurité, CLI et exports. |
-| `specs/001-agents-foundation/` | Spécification SpecKit et checklist de qualité. |
 
 ## Invariants
 
@@ -162,22 +235,54 @@ Le refus, l'expiration et l'annulation sont audités. Le run conserve ses étape
 8. Toutes les surfaces délèguent au même service ou handler CQRS.
 9. Mémoire et traces sont isolées par tenant et principal.
 10. Une capacité non implémentée échoue explicitement au lieu de dégrader silencieusement.
+11. Un run a un seul writer via un lease CAS ; un lease perdu échoue explicitement.
+12. Les traces sont append-only, versionnées et hashées ; une réécriture est détectée.
+13. Les sorties d'outils, de mémoire et de MCP sont des données, jamais des instructions système.
+
+## Contexte de confiance (CQRS)
+
+Les surfaces CQRS et CLI ne font jamais confiance à `tenantId`, `principalId`,
+`actorId` ou `scopes` fournis dans la charge utile. Sans résolveur de confiance,
+ces champs sont rejetés (`AGENT-1009_SCOPE_ESCALATION_BLOCKED`) et, en
+multi-tenant, l'opération est refusée. Fournir le contexte authentifié :
+
+```ts
+createAgentKernel(config, {
+  resolveContext: () => ({
+    tenantId: currentTenant(),
+    principalId: currentPrincipal(),
+    actorId: currentPrincipal(),
+    scopes: currentPrincipalScopes(),
+  }),
+})
+```
+
+Les scopes effectifs sont l'intersection du mandat du principal, de l'identité
+d'agent et du plafond de la définition. Un champ client n'est jamais additif.
+
+## Durcissement de l'exécution
+
+- `maxSteps` compte les tours de modèle ; les lignes de trace sont plafonnées par
+  `traces.maxSteps`.
+- Le budget est réservé avant chaque appel payant puis réconcilié.
+  `tools.promptInjection` accepte `block` (défaut), `flag` ou `off`.
+- Le timeout d'exécution exclut l'attente d'approbation (`activeMs`) ; les
+  approbations ont leur propre échéance.
+- Une approbation est liée au nom, à la version, au hash de schéma, au hash
+  d'arguments et au tenant ; elle est réautorisée à la reprise avec le budget
+  d'origine.
+- Le kill switch est vérifié avant chaque tour et chaque outil.
+- Les traces sont append-only : chaque enregistrement crée une `version` avec
+  `previousTraceId` et `contentHash` ; toute altération lève
+  `AGENT-5009_TRACE_HASH_MISMATCH`.
 
 ## Commandes
 
 ```bash
-bun test tests          # 34 tests
+bun test tests          # 73 tests
 bun run typecheck       # tsc --noEmit
 bun source/bin/index.ts agent capabilities --json
 bun source/bin/index.ts agent init --dry-run --json
-```
-
-## Spécifications
-
-```bash
-$speckit-clarify specs/001-agents-foundation/spec.md
-$speckit-plan specs/001-agents-foundation/spec.md
-$speckit-tasks specs/001-agents-foundation/spec.md
 ```
 
 ## Frontières

@@ -17,6 +17,7 @@ export const RunAgentCommand = defineCommand({
     goal: t.string(),
     input: t.optional(t.any()),
     budget: t.optional(t.any()),
+    delegationToken: t.optional(t.string()),
     ...ctx,
   }),
 })
@@ -42,7 +43,7 @@ export const CancelAgentCommand = defineCommand({
 export const ReplayAgentCommand = defineCommand({
   name: "agent.replay",
   version: 1,
-  payload: t.object({runId: t.string(), ...ctx}),
+  payload: t.object({runId: t.string(), mode: t.optional(t.string()), ...ctx}),
 })
 
 export const EvalAgentCommand = defineCommand({
@@ -91,6 +92,95 @@ export const ListApprovalsQuery = defineQuery({
   payload: t.object({agentId: t.optional(t.string()), ...ctx}),
 })
 
+export const HandoffAgentCommand = defineCommand({
+  name: "agent.handoff",
+  version: 1,
+  payload: t.object({
+    parentRunId: t.string(),
+    target: t.string(),
+    goal: t.optional(t.string()),
+    input: t.optional(t.any()),
+    budget: t.optional(t.any()),
+    budgetMode: t.optional(t.string()),
+    failureOwner: t.optional(t.string()),
+    ...ctx,
+  }),
+})
+
+export const DelegateAgentCommand = defineCommand({
+  name: "agent.delegate",
+  version: 1,
+  payload: t.object({
+    ...ctx,
+    subjectId: t.string(),
+    delegatedActorId: t.optional(t.string()),
+    agentId: t.optional(t.string()),
+    audience: t.optional(t.string()),
+    requestedScopes: t.array(t.string()),
+    subjectScopes: t.optional(t.array(t.string())),
+    ttlSeconds: t.optional(t.number()),
+    parentJti: t.optional(t.string()),
+  }),
+})
+
+export const RevokeDelegationCommand = defineCommand({
+  name: "agent.delegate.revoke",
+  version: 1,
+  payload: t.object({jti: t.string(), ...ctx}),
+})
+
+export const TrustMcpServerCommand = defineCommand({
+  name: "agent.mcp.trust",
+  version: 1,
+  payload: t.object({
+    ...ctx,
+    name: t.string(),
+    description: t.optional(t.string()),
+    transport: t.string(),
+    endpoint: t.optional(t.string()),
+    allowedTools: t.array(t.string()),
+    sensitiveTools: t.optional(t.array(t.string())),
+    allowedScopes: t.optional(t.array(t.string())),
+    quotaPerMinute: t.optional(t.number()),
+    timeoutMs: t.optional(t.number()),
+    schemaPolicy: t.optional(t.string()),
+  }),
+})
+
+export const DiscoverMcpServerCommand = defineCommand({
+  name: "agent.mcp.discover",
+  version: 1,
+  payload: t.object({
+    name: t.string(),
+    registerTools: t.optional(t.boolean()),
+    ...ctx,
+  }),
+})
+
+export const McpCallCommand = defineCommand({
+  name: "agent.mcp.call",
+  version: 1,
+  payload: t.object({name: t.string(), args: t.optional(t.any()), ...ctx}),
+})
+
+export const ListHandoffsQuery = defineQuery({
+  name: "agent.handoffs",
+  version: 1,
+  payload: t.object({parentRunId: t.optional(t.string()), ...ctx}),
+})
+
+export const ListDelegationsQuery = defineQuery({
+  name: "agent.delegations",
+  version: 1,
+  payload: t.object({subjectId: t.optional(t.string()), ...ctx}),
+})
+
+export const ListMcpServersQuery = defineQuery({
+  name: "agent.mcp.servers",
+  version: 1,
+  payload: t.object({...ctx}),
+})
+
 export const AGENT_CONTRACTS = [
   RunAgentCommand,
   ApproveAgentCommand,
@@ -102,4 +192,13 @@ export const AGENT_CONTRACTS = [
   ListAgentsQuery,
   ListRunsQuery,
   ListApprovalsQuery,
+  HandoffAgentCommand,
+  DelegateAgentCommand,
+  RevokeDelegationCommand,
+  TrustMcpServerCommand,
+  DiscoverMcpServerCommand,
+  McpCallCommand,
+  ListHandoffsQuery,
+  ListDelegationsQuery,
+  ListMcpServersQuery,
 ]

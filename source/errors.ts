@@ -38,6 +38,7 @@ export const AGENT_ERRORS = {
   MIGRATION_PENDING: define("AGENT-1006_MIGRATION_PENDING", 503, "Une migration est en attente.", "Exécuter la migration en environnement contrôlé."),
   DUPLICATE_PACKAGE: define("AGENT-1007_DUPLICATE_PACKAGE", 500, "Deux copies du module ou du framework sont présentes.", "Dédupliquer les dépendances et reconstruire le graphe."),
   CONFIG_VERSION_UNSUPPORTED: define("AGENT-1008_CONFIG_VERSION_UNSUPPORTED", 500, "La version de configuration n'est pas supportée.", "Suivre le guide de migration."),
+  SCOPE_ESCALATION_BLOCKED: define("AGENT-1009_SCOPE_ESCALATION_BLOCKED", 403, "Un champ client a tenté d'élargir les scopes.", "Retirer le champ client ; les scopes sont résolus côté serveur."),
 
   // 2. Definitions and versions
   AGENT_NOT_FOUND: define("AGENT-2001_AGENT_NOT_FOUND", 404, "L'agent demandé est introuvable.", "Vérifier le nom ou l'identifiant, puis relancer `raiton agent list`."),
@@ -68,6 +69,27 @@ export const AGENT_ERRORS = {
   IDEMPOTENCY_CONFLICT: define("AGENT-4008_IDEMPOTENCY_CONFLICT", 409, "La clé d'idempotence est déjà utilisée avec une charge différente.", "Utiliser une nouvelle clé ou rejouer la requête d'origine."),
   HANDOFF_INVALID: define("AGENT-4009_HANDOFF_INVALID", 422, "Le contrat de passage entre agents est invalide.", "Vérifier l'agent cible, son scope et son contrat d'entrée."),
   RUN_CANCELLED: define("AGENT-4010_RUN_CANCELLED", 409, "L'exécution a été annulée.", "Relancer une nouvelle exécution si nécessaire."),
+  BUDGET_RESERVATION_FAILED: define("AGENT-4011_BUDGET_RESERVATION_FAILED", 402, "La réservation de budget n'a pas pu être accordée.", "Relever le budget ou réduire le périmètre du handoff."),
+  RUN_LEASE_LOST: define("AGENT-4012_RUN_LEASE_LOST", 409, "Le writer a perdu son lease.", "Reprendre ou clôturer explicitement l'exécution."),
+  RUN_NOT_RESUMABLE: define("AGENT-4013_RUN_NOT_RESUMABLE", 409, "L'état persisté ne permet pas une reprise sûre.", "Créer une nouvelle exécution ou inspecter la trace."),
+  APPROVAL_BINDING_MISMATCH: define("AGENT-4014_APPROVAL_BINDING_MISMATCH", 409, "L'approbation ne correspond plus à l'action exacte.", "Créer une nouvelle demande d'approbation."),
+  SELF_APPROVAL_DENIED: define("AGENT-4015_SELF_APPROVAL_DENIED", 403, "L'auto-approbation est interdite par défaut.", "Faire décider l'action par un autre principal."),
+  TOOL_VERSION_DRIFT: define("AGENT-4016_TOOL_VERSION_DRIFT", 409, "La version ou le hash d'outil a changé.", "Réenregistrer l'outil et recréer la demande."),
+  TOOL_OUTPUT_INVALID: define("AGENT-4017_TOOL_OUTPUT_INVALID", 502, "Le résultat d'outil ne respecte pas son schéma de sortie.", "Corriger l'outil ou son schéma de sortie."),
+  CONTEXT_LIMIT_EXCEEDED: define("AGENT-4018_CONTEXT_LIMIT_EXCEEDED", 413, "Le contexte dépasse le plafond autorisé.", "Réduire l'entrée ou activer une politique de troncature."),
+  PROMPT_INJECTION_BLOCKED: define("AGENT-4019_PROMPT_INJECTION_BLOCKED", 422, "Le guardrail a bloqué une sortie non fiable.", "Inspecter la source et assainir la donnée."),
+  RATE_LIMITED: define("AGENT-4020_RATE_LIMITED", 429, "Le quota ou la limite de débit est atteint.", "Réduire la cadence ou relever la limite explicitement.", true),
+  HANDOFF_DEPTH_EXCEEDED: define("AGENT-4021_HANDOFF_DEPTH_EXCEEDED", 422, "La profondeur maximale de handoff est dépassée.", "Réduire la chaîne de délégation ou relever maxDepth."),
+  HANDOFF_CYCLE_DETECTED: define("AGENT-4022_HANDOFF_CYCLE_DETECTED", 422, "Un cycle de handoff a été détecté.", "Cibler un agent hors de la chaîne d'ascendance."),
+  DELEGATION_TOKEN_INVALID: define("AGENT-4023_DELEGATION_TOKEN_INVALID", 401, "Le jeton de délégation est invalide.", "Émettre un nouveau jeton via l'échange autorisé."),
+  DELEGATION_TOKEN_EXPIRED: define("AGENT-4024_DELEGATION_TOKEN_EXPIRED", 401, "Le jeton de délégation a expiré.", "Émettre un nouveau jeton avec une durée adaptée."),
+  DELEGATION_AUDIENCE_MISMATCH: define("AGENT-4025_DELEGATION_AUDIENCE_MISMATCH", 403, "Le jeton de délégation ne cible pas l'audience demandée.", "Émettre un jeton pour l'audience correcte."),
+  DELEGATION_REPLAY: define("AGENT-4026_DELEGATION_REPLAY", 409, "Le jeton de délégation a déjà été consommé.", "Émettre un nouveau jeton à usage unique."),
+  MCP_SERVER_NOT_TRUSTED: define("AGENT-4027_MCP_SERVER_NOT_TRUSTED", 403, "Le serveur MCP n'est pas approuvé.", "Enregistrer le serveur dans le registre de confiance."),
+  MCP_TOOL_NOT_ALLOWED: define("AGENT-4028_MCP_TOOL_NOT_ALLOWED", 403, "L'outil MCP n'est pas dans l'allowlist du serveur.", "Ajouter l'outil à l'allowlist ou retirer l'appel."),
+  MCP_SCHEMA_DRIFT: define("AGENT-4029_MCP_SCHEMA_DRIFT", 409, "Le schéma de l'outil MCP a dérivé depuis la découverte.", "Réapprouver le serveur et republier ses outils."),
+  MCP_QUOTA_EXCEEDED: define("AGENT-4030_MCP_QUOTA_EXCEEDED", 429, "Le quota du serveur MCP est atteint.", "Réduire la cadence ou relever le quota.", true),
+  MCP_TRANSPORT_DENIED: define("AGENT-4031_MCP_TRANSPORT_DENIED", 403, "Le transport MCP n'est pas autorisé.", "Utiliser un transport présent dans mcp.client.allowedTransports."),
 
   // 5. Identity, approvals and traces
   IDENTITY_REQUIRED: define("AGENT-5001_IDENTITY_REQUIRED", 401, "Une identité d'agent est requise.", "Configurer le principal, le propriétaire et les scopes."),
@@ -78,13 +100,18 @@ export const AGENT_ERRORS = {
   APPROVAL_DENIED: define("AGENT-5006_APPROVAL_DENIED", 403, "L'action a été refusée par l'approbateur.", "Modifier l'objectif ou demander une nouvelle approbation."),
   TRACE_NOT_FOUND: define("AGENT-5007_TRACE_NOT_FOUND", 404, "La trace demandée est introuvable.", "Vérifier l'identifiant de run ou activer la capacité traces."),
   REPLAY_MISMATCH: define("AGENT-5008_REPLAY_MISMATCH", 409, "Le replay diffère de la trajectoire d'origine.", "Comparer les versions d'agent, d'outils et de modèle."),
+  TRACE_HASH_MISMATCH: define("AGENT-5009_TRACE_HASH_MISMATCH", 409, "La trace ne correspond plus à son hash attendu.", "Restaurer la trace d'origine ou ouvrir un incident."),
+  AUDIT_CHAIN_BROKEN: define("AGENT-5010_AUDIT_CHAIN_BROKEN", 500, "La chaîne de preuve d'audit est interrompue.", "Vérifier les écritures d'audit et ouvrir un incident."),
 
   // 6. Memory and evaluation
   MEMORY_DISABLED: define("AGENT-6001_MEMORY_DISABLED", 409, "La mémoire est désactivée pour ce module ou cet agent.", "Activer la mémoire dans la configuration ou la définition."),
   MEMORY_RECORD_NOT_FOUND: define("AGENT-6002_MEMORY_RECORD_NOT_FOUND", 404, "Le souvenir demandé est introuvable.", "Vérifier la clé, le scope et le principal."),
   EVAL_DATASET_INVALID: define("AGENT-7001_EVAL_DATASET_INVALID", 422, "Le jeu de scénarios d'évaluation est invalide.", "Vérifier le format JSON et les champs obligatoires."),
   EVAL_GATE_FAILED: define("AGENT-7002_EVAL_GATE_FAILED", 422, "La porte d'évaluation bloque le déploiement.", "Corriger les scénarios fautifs ou réviser le seuil avec preuve."),
+  EVAL_BASELINE_MISSING: define("AGENT-7003_EVAL_BASELINE_MISSING", 422, "Aucune baseline versionnée n'est disponible.", "Publier une baseline avant d'activer la porte."),
   SECRET_LEAK_BLOCKED: define("AGENT-9001_SECRET_LEAK_BLOCKED", 500, "Une donnée sensible a été bloquée avant publication.", "Masquer la donnée à la source et vérifier la politique de trace."),
+  PII_REDACTION_FAILED: define("AGENT-9002_PII_REDACTION_FAILED", 500, "Le masquage a échoué ; la publication est bloquée.", "Corriger la politique de masquage et rejouer."),
+  EGRESS_DENIED: define("AGENT-9003_EGRESS_DENIED", 403, "Un outil a tenté un accès réseau non déclaré.", "Déclarer l'egress de l'outil ou retirer l'appel."),
   INTERNAL_ERROR: define("AGENT-9999_INTERNAL_ERROR", 500, "Une erreur interne inattendue est survenue.", "Consulter les logs masqués et ouvrir un incident.", true),
 } as const
 

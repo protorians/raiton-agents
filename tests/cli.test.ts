@@ -65,10 +65,14 @@ describe("agents CLI", () => {
     expect(fs.readFileSync(path.join(directory, "db/agents/schema.sql"), "utf-8")).toContain("CREATE TABLE IF NOT EXISTS")
   }, 20_000)
 
-  it("reports MCP server as not implemented rather than pretending", async () => {
-    const service = new AgentsCliService(workspace())
+  it("serves an MCP manifest when the server capability is enabled", async () => {
+    const directory = workspace()
+    fs.writeFileSync(path.join(directory, "raiton-agents.config.json"), JSON.stringify({
+      mcp: {server: {enabled: true, scopes: ["agents:run", "agents:read"]}},
+    }), "utf-8")
+    const service = new AgentsCliService(directory)
     const serve = await service.serve()
-    expect(serve.code).toBe(2)
-    expect((serve.data as any).code).toBe("AGENT-1004_CAPABILITY_NOT_IMPLEMENTED")
+    expect(serve.code).toBe(0)
+    expect((serve.data as any).tools.map((tool: any) => tool.name)).toContain("agent.run")
   })
 })

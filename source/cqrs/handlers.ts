@@ -4,71 +4,78 @@ import type {AgentContext, AgentRunOptions} from "../types.ts"
 import {AGENT_ERRORS, AgentError} from "../errors.ts"
 import * as C from "./contracts.ts"
 
-function kernel(): AgentKernel {
+function currentKernel(): AgentKernel {
   return AgentRuntime.require()
 }
 
-function contextOf(payload: Record<string, any>): AgentContext {
-  return {
-    tenantId: payload.tenantId,
-    principalId: payload.principalId,
-    actorId: payload.actorId,
-    correlationId: payload.correlationId,
-    scopes: payload.scopes ?? [],
-  }
+async function contextOf(kernel: AgentKernel, payload: Record<string, any>): Promise<AgentContext> {
+  return kernel.resolveContext(payload)
 }
 
-function runOptions(payload: Record<string, any>): AgentRunOptions {
+async function runOptions(kernel: AgentKernel, payload: Record<string, any>): Promise<AgentRunOptions> {
   return {
     goal: payload.goal,
     input: payload.input,
-    ...contextOf(payload),
+    ...(await contextOf(kernel, payload)),
     idempotencyKey: payload.idempotencyKey,
     budget: payload.budget,
+    delegationToken: payload.delegationToken,
   }
 }
 
 @CommandHandler(C.RunAgentCommand)
 export class RunAgentHandler {
   async handle(message: any) {
-    return kernel().run(message.payload.agent, runOptions(message.payload))
+    const kernel = currentKernel()
+    return kernel.run(message.payload.agent, await runOptions(kernel, message.payload))
   }
 }
 
 @CommandHandler(C.ApproveAgentCommand)
 export class ApproveAgentHandler {
   async handle(message: any) {
+    const kernel = currentKernel()
     if (!["approved", "denied"].includes(message.payload.decision)) {
       throw new AgentError(AGENT_ERRORS.AGENT_INVALID, {field: "decision", value: message.payload.decision})
     }
-    return kernel().approve(message.payload.approvalId, {
+    const context = await contextOf(kernel, message.payload)
+    return kernel.approve(message.payload.approvalId, {
       decision: message.payload.decision,
       reason: message.payload.reason,
-      decidedBy: message.payload.decidedBy,
-      tenantId: message.payload.tenantId,
-    })
+      decidedBy: context.actorId ?? context.principalId ?? null,
+      tenantId: context.tenantId ?? null,
+    }, {context})
   }
 }
 
 @CommandHandler(C.CancelAgentCommand)
 export class CancelAgentHandler {
   async handle(message: any) {
-    return kernel().cancel(message.payload.runId, message.payload.reason)
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.cancel(message.payload.runId, message.payload.reason, {tenantId: context.tenantId ?? null})
   }
 }
 
 @CommandHandler(C.ReplayAgentCommand)
 export class ReplayAgentHandler {
   async handle(message: any) {
-    return kernel().replay(message.payload.runId)
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.replay(message.payload.runId, {
+      mode: message.payload.mode,
+      context: {tenantId: context.tenantId ?? null},
+    })
   }
 }
 
 @CommandHandler(C.EvalAgentCommand)
 export class EvalAgentHandler {
   async handle(message: any) {
-    return kernel().evaluate(message.payload.agent, message.payload.scenarios, {
-      tenantId: message.payload.tenantId,
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.evaluate(message.payload.agent, message.payload.scenarios, {
+      tenantId: context.tenantId ?? null,
       gate: message.payload.gate,
     })
   }
@@ -77,23 +84,29 @@ export class EvalAgentHandler {
 @QueryHandler(C.InspectRunQuery)
 export class InspectRunHandler {
   async handle(message: any) {
-    return kernel().inspect(message.payload.runId)
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.inspect(message.payload.runId, {tenantId: context.tenantId ?? null})
   }
 }
 
 @QueryHandler(C.TraceRunQuery)
 export class TraceRunHandler {
   async handle(message: any) {
-    return kernel().traces.get(message.payload.runId)
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.traces.get(message.payload.runId, {tenantId: context.tenantId ?? null})
   }
 }
 
 @QueryHandler(C.ListAgentsQuery)
 export class ListAgentsHandler {
   async handle(message: any) {
-    return kernel().listAgents({
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.listAgents({
       status: message.payload.status,
-      tenantId: message.payload.tenantId,
+      tenantId: context.tenantId ?? null,
     })
   }
 }
@@ -101,10 +114,12 @@ export class ListAgentsHandler {
 @QueryHandler(C.ListRunsQuery)
 export class ListRunsHandler {
   async handle(message: any) {
-    return kernel().runner.listRuns({
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.runner.listRuns({
       agentId: message.payload.agentId,
       status: message.payload.status,
-      tenantId: message.payload.tenantId,
+      tenantId: context.tenantId ?? null,
       limit: message.payload.limit,
     })
   }
@@ -113,9 +128,130 @@ export class ListRunsHandler {
 @QueryHandler(C.ListApprovalsQuery)
 export class ListApprovalsHandler {
   async handle(message: any) {
-    return kernel().approvals.listPending({
-      tenantId: message.payload.tenantId,
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.approvals.listPending({
+      tenantId: context.tenantId ?? null,
       agentId: message.payload.agentId,
     })
+  }
+}
+
+@CommandHandler(C.HandoffAgentCommand)
+export class HandoffAgentHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.handoff(message.payload.parentRunId, {
+      target: message.payload.target,
+      goal: message.payload.goal,
+      input: message.payload.input,
+      budget: message.payload.budget,
+      budgetMode: message.payload.budgetMode,
+      failureOwner: message.payload.failureOwner,
+      context,
+    })
+  }
+}
+
+@CommandHandler(C.DelegateAgentCommand)
+export class DelegateAgentHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.delegate({
+      subjectId: message.payload.subjectId,
+      actorId: context.actorId ?? message.payload.delegatedActorId,
+      agentId: message.payload.agentId,
+      audience: message.payload.audience,
+      scopes: message.payload.requestedScopes,
+      subjectScopes: message.payload.subjectScopes,
+      ttlSeconds: message.payload.ttlSeconds,
+      parentJti: message.payload.parentJti,
+      tenantId: context.tenantId ?? null,
+    })
+  }
+}
+
+@CommandHandler(C.RevokeDelegationCommand)
+export class RevokeDelegationHandler {
+  async handle(message: any) {
+    return currentKernel().revokeDelegation(message.payload.jti)
+  }
+}
+
+@CommandHandler(C.TrustMcpServerCommand)
+export class TrustMcpServerHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.trustMcpServer({
+      name: message.payload.name,
+      description: message.payload.description,
+      transport: message.payload.transport,
+      endpoint: message.payload.endpoint,
+      allowedTools: message.payload.allowedTools,
+      sensitiveTools: message.payload.sensitiveTools,
+      scopes: message.payload.allowedScopes,
+      quotaPerMinute: message.payload.quotaPerMinute,
+      timeoutMs: message.payload.timeoutMs,
+      schemaPolicy: message.payload.schemaPolicy,
+      tenantId: context.tenantId ?? null,
+    })
+  }
+}
+
+@CommandHandler(C.DiscoverMcpServerCommand)
+export class DiscoverMcpServerHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    if (message.payload.registerTools) {
+      const tools = await kernel.registerMcpTools(message.payload.name, {tenantId: context.tenantId ?? null})
+      return {server: message.payload.name, tools}
+    }
+    return kernel.discoverMcpServer(message.payload.name, {tenantId: context.tenantId ?? null})
+  }
+}
+
+@CommandHandler(C.McpCallCommand)
+export class McpCallHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.mcpCall(message.payload.name, message.payload.args ?? {}, context)
+  }
+}
+
+@QueryHandler(C.ListHandoffsQuery)
+export class ListHandoffsHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.handoffService.list({
+      parentRunId: message.payload.parentRunId,
+      tenantId: context.tenantId ?? null,
+    })
+  }
+}
+
+@QueryHandler(C.ListDelegationsQuery)
+export class ListDelegationsHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.delegation.list({
+      subjectId: message.payload.subjectId,
+      tenantId: context.tenantId ?? null,
+    })
+  }
+}
+
+@QueryHandler(C.ListMcpServersQuery)
+export class ListMcpServersHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.mcpClient.listServers(context.tenantId ?? null)
   }
 }

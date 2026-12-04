@@ -18,6 +18,13 @@ describe("public package surface", () => {
     expect(Agents.AgentError).toBeDefined()
     expect(Agents.AgentsController).toBeDefined()
     expect(Agents.AgentCommand).toBeDefined()
+    expect(Agents.HandoffService).toBeDefined()
+    expect(Agents.DelegationService).toBeDefined()
+    expect(Agents.McpClientService).toBeDefined()
+    expect(Agents.McpServerService).toBeDefined()
+    expect(Agents.MemoryMcpTransport).toBeDefined()
+    expect(Agents.SqlAgentsAdapter).toBeDefined()
+    expect(Agents.StrictReplayModel).toBeDefined()
   })
 
   it("exposes stable contracts and persistence plans", () => {

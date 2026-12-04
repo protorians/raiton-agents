@@ -1,5 +1,7 @@
 # Examples
 
+**English** | [Français](./README.fr.md)
+
 All examples run offline with the deterministic `FakeAgentModel` and the
 in-memory adapter. No key, network or database is required.
 

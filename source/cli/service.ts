@@ -234,7 +234,10 @@ export class AgentsCliService {
   async list(options: Record<string, any> = {}): Promise<CliResult> {
     try {
       const kernel = await this.kernel()
-      const agents = await kernel.listAgents({status: options.status as any})
+      const agents = await kernel.listAgents({
+        status: options.status as any,
+        ...(options.tenant !== undefined ? {tenantId: options.tenant} : {}),
+      })
       return result(EXIT.success, agents, `${agents.length} agent(s).`)
     } catch (error) {
       return errorResult(error)
@@ -298,6 +301,7 @@ export class AgentsCliService {
         tenantId: options.tenant ?? null,
         actorId: options.actor ?? null,
         scopes: list(options.scopes),
+        delegationToken: options.delegationToken ?? null,
         model: new FakeAgentModel(),
       })
       return result(outcome.run.status === "completed" ? EXIT.success : EXIT.refused, {
@@ -319,7 +323,9 @@ export class AgentsCliService {
       const runId = String(options.runId ?? options.id ?? "")
       if (!runId) return result(EXIT.usage, {error: true, code: AGENT_ERRORS.RUN_NOT_FOUND.code}, "Identifiant de run requis.")
       const kernel = await this.kernel()
-      const inspection = await kernel.inspect(runId)
+      const inspection = await kernel.inspect(runId, {
+        ...(options.tenant !== undefined ? {tenantId: options.tenant} : {}),
+      })
       return result(EXIT.success, inspection, `Run ${inspection.run.status}.`)
     } catch (error) {
       return errorResult(error)
@@ -338,6 +344,136 @@ export class AgentsCliService {
       const resolved = await this.loadAgent(kernel, name, options.file)
       const report = await kernel.evaluate(resolved, scenarios, {gate: boolean(options.gate, false)})
       return result(report.status === "passed" ? EXIT.success : EXIT.refused, report, `Évaluation ${report.status} (score ${report.score.toFixed(2)}).`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async replay(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const runId = String(options.runId ?? options.id ?? "")
+      if (!runId) return result(EXIT.usage, {error: true, code: AGENT_ERRORS.RUN_NOT_FOUND.code}, "Identifiant de run requis.")
+      const kernel = await this.kernel()
+      const mode = String(options.mode ?? "strict") === "live" ? "live" : "strict"
+      const replay = await kernel.replay(runId, {
+        mode,
+        ...(options.tenant !== undefined ? {context: {tenantId: options.tenant}} : {}),
+      })
+      return result(replay.differences.length === 0 ? EXIT.success : EXIT.conflict, replay, replay.differences.length === 0
+        ? `Replay ${mode} identique.`
+        : `Replay ${mode} divergent (${replay.differences.length} différence(s)).`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async handoff(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const parentRunId = String(options.parentRunId ?? options.runId ?? "")
+      const target = String(options.target ?? "")
+      if (!parentRunId || !target) {
+        return result(EXIT.usage, {error: true, code: AGENT_ERRORS.HANDOFF_INVALID.code}, "parentRunId et target sont requis.")
+      }
+      const kernel = await this.kernel()
+      const outcome = await kernel.handoff(parentRunId, {
+        target,
+        goal: options.goal,
+        input: options.input ? JSON.parse(String(options.input)) : undefined,
+        budgetMode: options.budgetMode,
+        failureOwner: options.failureOwner,
+      })
+      return result(outcome.child.run.status === "completed" ? EXIT.success : EXIT.refused, outcome, `Handoff ${outcome.handoff.status}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async delegate(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const subjectId = String(options.subject ?? options.subjectId ?? "")
+      if (!subjectId) return result(EXIT.usage, {error: true, code: AGENT_ERRORS.IDENTITY_REQUIRED.code}, "Sujet requis via --subject.")
+      const kernel = await this.kernel()
+      const issued = await kernel.delegate({
+        subjectId,
+        actorId: options.actor ?? null,
+        agentId: options.agent ?? null,
+        audience: options.audience,
+        scopes: list(options.scopes),
+        ttlSeconds: options.ttl ? Number(options.ttl) : undefined,
+        tenantId: options.tenant ?? null,
+      })
+      return result(EXIT.success, {token: issued.token, jti: issued.claims.jti, expiresAt: issued.record.expiresAt}, "Jeton de délégation émis.")
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async revokeDelegation(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const jti = String(options.jti ?? "")
+      if (!jti) return result(EXIT.usage, {error: true, code: AGENT_ERRORS.DELEGATION_TOKEN_INVALID.code}, "jti requis.")
+      const kernel = await this.kernel()
+      return result(EXIT.success, await kernel.revokeDelegation(jti), "Jeton révoqué.")
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async mcpTrust(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const name = String(options.name ?? "")
+      const transport = String(options.transport ?? "memory")
+      const allowedTools = list(options.tools)
+      const kernel = await this.kernel()
+      const server = await kernel.trustMcpServer({
+        name,
+        transport: transport as any,
+        allowedTools,
+        sensitiveTools: list(options.sensitiveTools),
+        scopes: list(options.scopes),
+        quotaPerMinute: options.quota ? Number(options.quota) : undefined,
+        schemaPolicy: options.schemaPolicy,
+        tenantId: options.tenant ?? null,
+      })
+      return result(EXIT.success, server, `Serveur MCP ${server.name} approuvé.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async mcpDiscover(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      if (boolean(options.register, true)) {
+        const tools = await kernel.registerMcpTools(String(options.name), {tenantId: options.tenant ?? null})
+        return result(EXIT.success, {server: options.name, tools}, `${tools} outil(s) MCP enregistré(s).`)
+      }
+      const tools = await kernel.discoverMcpServer(String(options.name), {tenantId: options.tenant ?? null})
+      return result(EXIT.success, tools, `${tools.length} outil(s) MCP découvert(s).`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async mcpCall(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      const args = options.args ? JSON.parse(String(options.args)) : {}
+      const output = await kernel.mcpCall(String(options.name), args, {
+        tenantId: options.tenant ?? null,
+        scopes: list(options.scopes),
+      })
+      return result(EXIT.success, output)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async mcpList(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      const servers = await kernel.mcpClient.listServers(options.tenant ?? null)
+      return result(EXIT.success, servers, `${servers.length} serveur(s) MCP.`)
     } catch (error) {
       return errorResult(error)
     }
@@ -364,11 +500,27 @@ export class AgentsCliService {
     }
   }
 
-  async serve(): Promise<CliResult> {
-    return result(EXIT.prerequisite, {
-      error: true,
-      code: AGENT_ERRORS.CAPABILITY_NOT_IMPLEMENTED.code,
-      hint: "Le serveur MCP agents sera livré avec la capacité mcp-server.",
-    }, "La capacité mcp-server n'est pas encore disponible dans cette révision.")
+  async serve(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      if (!kernel.config.capabilities.includes("mcp-server")) {
+        return result(EXIT.refused, {
+          error: true,
+          code: AGENT_ERRORS.CAPABILITY_DEPENDENCY_MISSING.code,
+          hint: "Activer la capacité mcp-server dans la configuration.",
+        }, "La capacité mcp-server est désactivée.")
+      }
+      if (!kernel.config.mcp.server.enabled) {
+        return result(EXIT.refused, {
+          error: true,
+          code: AGENT_ERRORS.CONFIG_INVALID.code,
+          hint: "Activer mcp.server.enabled dans la configuration.",
+        }, "Le serveur MCP est désactivé dans la configuration.")
+      }
+      const manifest = kernel.mcpServer.manifest()
+      return result(EXIT.success, manifest, "Manifeste MCP agents généré.")
+    } catch (error) {
+      return errorResult(error)
+    }
   }
 }

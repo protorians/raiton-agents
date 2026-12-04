@@ -35,8 +35,11 @@ describe("configuration", () => {
     }
   })
 
-  it("fails closed when a capability is not implemented yet", () => {
-    expect(() => resolveAgentsConfig({capabilities: ["mcp-client"]})).toThrow(AgentError)
+  it("resolves every documented capability as implemented", () => {
+    for (const capability of CAPABILITIES) {
+      const resolved = resolveCapabilities([capability])
+      expect(resolved).toContain(capability)
+    }
   })
 
   it("validates numeric bounds", () => {

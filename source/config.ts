@@ -16,7 +16,7 @@ import {
 } from "./types.ts"
 import {AGENT_ERRORS, AgentError} from "./errors.ts"
 
-export const CONTRACT_VERSION = "1.0.0"
+export const CONTRACT_VERSION = "2.0.0"
 export const RAITON_SUPPORTED_RANGE = ">=6.20.0-beta.41 <7.0.0"
 export const CONFIG_VERSION = 1
 export const CONFIG_FILE = "raiton-agents.config.json"
@@ -44,6 +44,20 @@ export const DEFAULT_AGENTS_CONFIG: AgentsConfig = {
     requiredFor: [],
     ttlSeconds: 3_600,
     onExpiry: "cancel",
+    allowSelfApproval: false,
+  },
+  handoff: {
+    maxDepth: 3,
+    budgetMode: "transfer",
+    allowedTargets: [],
+    failureOwner: "parent",
+  },
+  delegation: {
+    enabled: true,
+    ttlSeconds: 900,
+    audience: "raiton-agents",
+    issuer: "raiton-agents",
+    singleUse: true,
   },
   sandbox: {
     allowedScopes: [
@@ -67,6 +81,7 @@ export const DEFAULT_AGENTS_CONFIG: AgentsConfig = {
     redact: true,
     retentionDays: 30,
     captureRaw: false,
+    maxSteps: 1_000,
   },
   evals: {
     datasetDir: "./agents/evals",
@@ -74,13 +89,24 @@ export const DEFAULT_AGENTS_CONFIG: AgentsConfig = {
     gate: true,
   },
   mcp: {
-    client: {servers: [], timeoutMs: 30_000},
-    server: {enabled: false, scopes: ["agents:read"]},
+    client: {
+      servers: [],
+      timeoutMs: 30_000,
+      allowedTransports: ["memory", "http", "sse", "stdio"],
+      quotaPerMinute: 120,
+      schemaPolicy: "block",
+    },
+    server: {
+      enabled: false,
+      scopes: ["agents:run", "agents:read", "agents:approve", "agents:control", "agents:replay"],
+      rateLimitPerMinute: 60,
+    },
   },
   tools: {
     autoDiscover: true,
     allowExternal: false,
     requireScopes: true,
+    promptInjection: "block",
   },
   persistence: {
     orm: null,
@@ -94,14 +120,14 @@ const PRESET_VALUES: Record<Preset, AgentsConfigInput> = {
   team: {
     mode: "multi",
     capabilities: [...IMPLEMENTED_CAPABILITIES],
-    approval: {requiredFor: [], ttlSeconds: 3_600, onExpiry: "cancel"},
+    approval: {...DEFAULT_AGENTS_CONFIG.approval, requiredFor: []},
     sandbox: {...DEFAULT_AGENTS_CONFIG.sandbox, maxConcurrency: 16},
     memory: {...DEFAULT_AGENTS_CONFIG.memory, longTerm: true},
   },
   regulated: {
     mode: "multi",
     capabilities: [...IMPLEMENTED_CAPABILITIES],
-    approval: {requiredFor: ["*"], ttlSeconds: 900, onExpiry: "cancel"},
+    approval: {...DEFAULT_AGENTS_CONFIG.approval, requiredFor: ["*"], ttlSeconds: 900},
     sandbox: {...DEFAULT_AGENTS_CONFIG.sandbox, maxConcurrency: 8},
     traces: {...DEFAULT_AGENTS_CONFIG.traces, retentionDays: 365, captureRaw: false},
     memory: {...DEFAULT_AGENTS_CONFIG.memory, ttlDays: 365},
@@ -203,12 +229,46 @@ export function resolveAgentsConfig(input: AgentsConfigInput = {}): AgentsConfig
   if (!["cancel", "escalate"].includes(config.approval.onExpiry)) {
     throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "approval.onExpiry", value: config.approval.onExpiry})
   }
+  assertRange(config.handoff.maxDepth, "handoff.maxDepth", 1, 20)
+  if (!["transfer", "share"].includes(config.handoff.budgetMode)) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "handoff.budgetMode", value: config.handoff.budgetMode})
+  }
+  if (!["parent", "child"].includes(config.handoff.failureOwner)) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "handoff.failureOwner", value: config.handoff.failureOwner})
+  }
+  assertRange(config.delegation.ttlSeconds, "delegation.ttlSeconds", 30, 86_400)
+  if (!config.delegation.audience.trim()) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "delegation.audience"})
+  }
+  if (!config.delegation.issuer.trim()) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "delegation.issuer"})
+  }
   assertRange(config.sandbox.maxConcurrency, "sandbox.maxConcurrency", 1, 1_000)
   assertRange(config.memory.maxRecords, "memory.maxRecords", 0, 1_000_000)
   assertRange(config.memory.ttlDays, "memory.ttlDays", 0, 3_650)
   assertRange(config.traces.retentionDays, "traces.retentionDays", 0, 3_650)
+  assertRange(config.traces.maxSteps, "traces.maxSteps", 1, 1_000_000)
+  if (!["off", "flag", "block"].includes(config.tools.promptInjection)) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "tools.promptInjection", value: config.tools.promptInjection})
+  }
   assertRange(config.evals.threshold, "evals.threshold", 0, 1)
   assertRange(config.mcp.client.timeoutMs, "mcp.client.timeoutMs", 100, 600_000)
+  assertRange(config.mcp.client.quotaPerMinute, "mcp.client.quotaPerMinute", 1, 1_000_000)
+  assertRange(config.mcp.server.rateLimitPerMinute, "mcp.server.rateLimitPerMinute", 1, 1_000_000)
+  if (!["block", "allow"].includes(config.mcp.client.schemaPolicy)) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "mcp.client.schemaPolicy", value: config.mcp.client.schemaPolicy})
+  }
+  if (!Array.isArray(config.mcp.client.allowedTransports) || config.mcp.client.allowedTransports.length === 0) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "mcp.client.allowedTransports"})
+  }
+  for (const transport of config.mcp.client.allowedTransports) {
+    if (!["memory", "http", "sse", "stdio"].includes(transport)) {
+      throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {
+        field: "mcp.client.allowedTransports",
+        value: transport,
+      })
+    }
+  }
   if (!config.defaultModel.trim()) {
     throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "defaultModel"})
   }

@@ -28,6 +28,12 @@ export const AgentPublished = defineEvent({
   payload: t.object({...envelope, agentId: t.string(), name: t.string(), version: t.number()}),
 })
 
+export const AgentContextRejected = defineEvent({
+  name: "agent.context.rejected",
+  version: 1,
+  payload: t.object({...envelope, surface: t.string(), fields: t.array(t.string()), code: t.string()}),
+})
+
 export const AgentRunStarted = defineEvent({
   name: "agent.run.started",
   version: 1,
@@ -97,10 +103,70 @@ export const AgentEvalCompleted = defineEvent({
   payload: t.object({...envelope, agentId: t.string(), evalId: t.string(), status: t.string(), score: t.number()}),
 })
 
+export const AgentHandoffCompleted = defineEvent({
+  name: "agent.handoff.completed",
+  version: 1,
+  payload: t.object({
+    ...envelope,
+    parentRunId: t.string(),
+    childRunId: t.string(),
+    target: t.string(),
+    depth: t.number(),
+    status: t.string(),
+    failureOwner: t.string(),
+  }),
+})
+
+export const AgentHandoffFailed = defineEvent({
+  name: "agent.handoff.failed",
+  version: 1,
+  payload: t.object({
+    ...envelope,
+    parentRunId: t.string(),
+    childRunId: t.string(),
+    target: t.string(),
+    depth: t.number(),
+    status: t.string(),
+    failureOwner: t.string(),
+  }),
+})
+
+export const AgentDelegationIssued = defineEvent({
+  name: "agent.delegation.issued",
+  version: 1,
+  payload: t.object({
+    ...envelope,
+    jti: t.string(),
+    subjectId: t.string(),
+    audience: t.string(),
+    scopes: t.array(t.string()),
+    expiresAt: t.string(),
+  }),
+})
+
+export const AgentDelegationRevoked = defineEvent({
+  name: "agent.delegation.revoked",
+  version: 1,
+  payload: t.object({...envelope, jti: t.string(), subjectId: t.string()}),
+})
+
+export const AgentMcpDiscovered = defineEvent({
+  name: "agent.mcp.discovered",
+  version: 1,
+  payload: t.object({...envelope, server: t.string(), tools: t.number()}),
+})
+
+export const AgentMcpInvoked = defineEvent({
+  name: "agent.mcp.invoked",
+  version: 1,
+  payload: t.object({...envelope, server: t.string(), tool: t.string(), status: t.string()}),
+})
+
 export const AGENT_EVENTS = {
   AgentStarted,
   AgentDefined,
   AgentPublished,
+  AgentContextRejected,
   AgentRunStarted,
   AgentStepRecorded,
   AgentToolInvoked,
@@ -110,6 +176,12 @@ export const AGENT_EVENTS = {
   AgentRunFailed,
   AgentTraceRecorded,
   AgentEvalCompleted,
+  AgentHandoffCompleted,
+  AgentHandoffFailed,
+  AgentDelegationIssued,
+  AgentDelegationRevoked,
+  AgentMcpDiscovered,
+  AgentMcpInvoked,
 }
 
 export interface AgentLifecycleEvent {

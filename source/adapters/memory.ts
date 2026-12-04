@@ -1,6 +1,7 @@
 import type {
   AgentDefinition,
   AgentEvalRun,
+  AgentHandoff,
   AgentIdentity,
   AgentReplay,
   AgentRun,
@@ -11,6 +12,9 @@ import type {
   ApprovalRequest,
   BaseRecord,
   CapabilityId,
+  DelegationTokenRecord,
+  McpServerRegistration,
+  McpToolSnapshot,
   MemoryRecord,
   Repository,
   RepositoryQuery,
@@ -104,6 +108,33 @@ export class MemoryRepository<T extends BaseRecord> implements Repository<T> {
     return clone(next)
   }
 
+  async compareAndSwap(id: string, expectedRevision: number, patch: Partial<T>): Promise<T | null> {
+    const current = this.records.get(id)
+    if (!current) return null
+    if (((current as any).revision ?? 0) !== expectedRevision) return null
+    return this.update(id, {...patch, revision: expectedRevision + 1} as Partial<T>)
+  }
+
+  async findOrCreate(
+    where: Partial<T>,
+    data: Data<T>,
+  ): Promise<{record: T; created: boolean}> {
+    // The lookup and the write are synchronous, so concurrent callers cannot
+    // both observe an absent record before it is stored.
+    for (const record of this.records.values()) {
+      if (matches(record, where)) return {record: clone(record), created: false}
+    }
+    const now = new Date().toISOString()
+    const record = {
+      ...clone(data),
+      id: data.id ?? crypto.randomUUID(),
+      createdAt: data.createdAt ?? now,
+      updatedAt: data.updatedAt ?? now,
+    } as T
+    this.records.set(record.id, record)
+    return {record: clone(record), created: true}
+  }
+
   async delete(id: string): Promise<boolean> {
     return this.records.delete(id)
   }
@@ -138,6 +169,10 @@ export class MemoryAgentsAdapter implements AgentsAdapter {
   readonly traces = new MemoryRepository<AgentTrace>()
   readonly replays = new MemoryRepository<AgentReplay>()
   readonly evals = new MemoryRepository<AgentEvalRun>()
+  readonly handoffs = new MemoryRepository<AgentHandoff>()
+  readonly delegations = new MemoryRepository<DelegationTokenRecord>()
+  readonly mcpServers = new MemoryRepository<McpServerRegistration>()
+  readonly mcpTools = new MemoryRepository<McpToolSnapshot>()
 
   async transaction<T>(fn: (adapter: AgentsAdapter) => Promise<T>): Promise<T> {
     if (typeof structuredClone !== "function") return fn(this)
@@ -154,6 +189,10 @@ export class MemoryAgentsAdapter implements AgentsAdapter {
       traces: this.traces.snapshot(),
       replays: this.replays.snapshot(),
       evals: this.evals.snapshot(),
+      handoffs: this.handoffs.snapshot(),
+      delegations: this.delegations.snapshot(),
+      mcpServers: this.mcpServers.snapshot(),
+      mcpTools: this.mcpTools.snapshot(),
     }
     try {
       return await fn(this)
@@ -170,6 +209,10 @@ export class MemoryAgentsAdapter implements AgentsAdapter {
       this.traces.restore(snapshot.traces)
       this.replays.restore(snapshot.replays)
       this.evals.restore(snapshot.evals)
+      this.handoffs.restore(snapshot.handoffs)
+      this.delegations.restore(snapshot.delegations)
+      this.mcpServers.restore(snapshot.mcpServers)
+      this.mcpTools.restore(snapshot.mcpTools)
       throw error
     }
   }

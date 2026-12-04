@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {CANONICAL_ENTITIES, type ColumnDefinition, type EntityDefinition} from "./model.ts"
+import {CONTRACT_VERSION} from "../config.ts"
 
 export type Dialect = "postgres" | "mysql" | "sqlite"
 export type Orm = "prisma" | "drizzle" | "typeorm" | "kysely" | "sequelize" | "generic"
@@ -114,6 +115,7 @@ import type {
   AgentsAdapter,
   AgentDefinition,
   AgentEvalRun,
+  AgentHandoff,
   AgentIdentity,
   AgentReplay,
   AgentRun,
@@ -122,6 +124,9 @@ import type {
   AgentVersion,
   ApprovalRequest,
   BaseRecord,
+  DelegationTokenRecord,
+  McpServerRegistration,
+  McpToolSnapshot,
   MemoryRecord,
   Repository,
   ToolDefinition,
@@ -141,7 +146,7 @@ export function createAgentsAdapter(options: GeneratedAdapterOptions): AgentsAda
 
   const adapter: AgentsAdapter = {
     name: "generated-${orm}",
-    capabilities: options.capabilities ?? ["foundation", "definitions", "tools", "memory", "planning", "identity", "human-in-the-loop", "sandbox", "traces", "evals"],
+    capabilities: options.capabilities ?? ["foundation", "definitions", "tools", "memory", "planning", "handoff", "identity", "delegation", "human-in-the-loop", "mcp-client", "mcp-server", "sandbox", "traces", "evals"],
     agents: repository<AgentDefinition>("AgentDefinition"),
     versions: repository<AgentVersion>("AgentVersion"),
     runs: repository<AgentRun>("AgentRun"),
@@ -154,6 +159,10 @@ export function createAgentsAdapter(options: GeneratedAdapterOptions): AgentsAda
     traces: repository<AgentTrace>("AgentTrace"),
     replays: repository<AgentReplay>("AgentReplay"),
     evals: repository<AgentEvalRun>("AgentEvalRun"),
+    handoffs: repository<AgentHandoff>("AgentHandoff"),
+    delegations: repository<DelegationTokenRecord>("DelegationToken"),
+    mcpServers: repository<McpServerRegistration>("McpServer"),
+    mcpTools: repository<McpToolSnapshot>("McpTool"),
     transaction: async <T>(fn: (adapter: AgentsAdapter) => Promise<T>) => options.transaction(() => fn(adapter)),
   }
   return adapter
@@ -178,7 +187,7 @@ export function buildPlan(options: PlanOptions = {}): PersistencePlan {
       "adapter.ts": generateAdapter(orm),
       "manifest.json": `${JSON.stringify({
         module: "@raiton/agents",
-        contractVersion: "1.0.0",
+        contractVersion: CONTRACT_VERSION,
         orm,
         dialect,
         tablePrefix,

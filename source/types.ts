@@ -112,7 +112,7 @@ export const CAPABILITY_DEFINITIONS: readonly CapabilityDefinition[] = [
     summary: "Passage d'un agent à un autre avec contrat d'entrée, résultat, erreurs et trace.",
     requires: ["planning"],
     aliases: ["handoff", "handover", "routing"],
-    service: "AgentRunner",
+    service: "HandoffService",
   },
   {
     id: "identity",
@@ -130,7 +130,7 @@ export const CAPABILITY_DEFINITIONS: readonly CapabilityDefinition[] = [
     summary: "On-behalf-of, consentement, expiration des scopes et limites d'usage.",
     requires: ["identity"],
     aliases: ["on-behalf-of", "obo", "consent"],
-    service: "IdentityService",
+    service: "DelegationService",
   },
   {
     id: "human-in-the-loop",
@@ -148,7 +148,7 @@ export const CAPABILITY_DEFINITIONS: readonly CapabilityDefinition[] = [
     summary: "Consommation de serveurs MCP externes avec scopes, quotas et audit.",
     requires: ["tools"],
     aliases: ["mcp"],
-    service: null,
+    service: "McpClientService",
   },
   {
     id: "mcp-server",
@@ -157,7 +157,7 @@ export const CAPABILITY_DEFINITIONS: readonly CapabilityDefinition[] = [
     summary: "Exposition des agents comme outils MCP avec schémas et permissions.",
     requires: ["definitions"],
     aliases: ["mcp-tools"],
-    service: null,
+    service: "McpServerService",
   },
   {
     id: "sandbox",
@@ -203,8 +203,12 @@ export const IMPLEMENTED_CAPABILITIES: readonly CapabilityId[] = [
   "tools",
   "memory",
   "planning",
+  "handoff",
   "identity",
+  "delegation",
   "human-in-the-loop",
+  "mcp-client",
+  "mcp-server",
   "sandbox",
   "traces",
   "evals",
@@ -230,6 +234,7 @@ export interface BaseRecord {
 export type AgentMode = "single" | "multi"
 export type PlanningStrategy = "react" | "plan-execute" | "router" | "supervisor"
 export type ApprovalExpiry = "cancel" | "escalate"
+export type PromptInjectionPolicy = "off" | "flag" | "block"
 
 export interface AgentsConfig {
   mode: AgentMode
@@ -250,6 +255,20 @@ export interface AgentsConfig {
     requiredFor: string[]
     ttlSeconds: number
     onExpiry: ApprovalExpiry
+    allowSelfApproval: boolean
+  }
+  handoff: {
+    maxDepth: number
+    budgetMode: HandoffBudgetMode
+    allowedTargets: string[]
+    failureOwner: HandoffFailureOwner
+  }
+  delegation: {
+    enabled: boolean
+    ttlSeconds: number
+    audience: string
+    issuer: string
+    singleUse: boolean
   }
   sandbox: {
     allowedScopes: string[]
@@ -267,6 +286,7 @@ export interface AgentsConfig {
     redact: boolean
     retentionDays: number
     captureRaw: boolean
+    maxSteps: number
   }
   evals: {
     datasetDir: string
@@ -274,13 +294,24 @@ export interface AgentsConfig {
     gate: boolean
   }
   mcp: {
-    client: {servers: string[]; timeoutMs: number}
-    server: {enabled: boolean; scopes: string[]}
+    client: {
+      servers: string[]
+      timeoutMs: number
+      allowedTransports: McpTransportKind[]
+      quotaPerMinute: number
+      schemaPolicy: McpSchemaPolicy
+    }
+    server: {
+      enabled: boolean
+      scopes: string[]
+      rateLimitPerMinute: number
+    }
   }
   tools: {
     autoDiscover: boolean
     allowExternal: boolean
     requireScopes: boolean
+    promptInjection: PromptInjectionPolicy
   }
   persistence: {
     orm: string | null
@@ -413,6 +444,12 @@ export interface ToolDefinition extends BaseRecord {
   source: ToolSource
   enabled: boolean
   timeoutMs?: number
+  version?: string
+  hash?: string
+  egress?: string[]
+  /** Reserved before the tool runs so the budget is never overshot silently. */
+  estimatedTokens?: number
+  estimatedCost?: number
   metadata?: JsonObject
 }
 
@@ -426,6 +463,10 @@ export interface ToolRegistration {
   source?: ToolSource
   enabled?: boolean
   timeoutMs?: number
+  version?: string
+  egress?: string[]
+  estimatedTokens?: number
+  estimatedCost?: number
   handler?: ToolHandler
   metadata?: JsonObject
 }
@@ -476,6 +517,16 @@ export interface AgentStep extends BaseRecord {
   tenantId?: string | null
 }
 
+/** Effective hard limits captured when a run starts and reused on resume. */
+export interface AgentRunLimits {
+  maxSteps: number
+  maxToolCalls: number
+  timeoutMs: number
+  maxTokens?: number
+  maxCost?: number
+  maxTraceSteps: number
+}
+
 export interface AgentRun extends BaseRecord {
   agentId: string
   agentName: string
@@ -491,14 +542,40 @@ export interface AgentRun extends BaseRecord {
   currency: string
   stepCount: number
   toolCallCount: number
+  /** Model turns; this is the unit of `maxSteps`, distinct from trace lines. */
+  turnCount?: number
   principalId?: string | null
   actorId?: string | null
   tenantId?: string | null
   correlationId?: string | null
   traceId: string
   idempotencyKey?: string | null
+  payloadHash?: string | null
+  parentRunId?: string | null
+  rootRunId?: string | null
+  handoffDepth?: number
+  ancestry?: string[]
+  handoffTokens?: number
+  handoffCost?: number
+  toolHashes?: Record<string, string>
+  /** Optimistic concurrency token. Every writer increments it through CAS. */
+  revision?: number
+  leaseOwner?: string | null
+  leaseExpiresAt?: string | null
+  heartbeatAt?: string | null
+  /** Active execution time only; approval waiting time is excluded. */
+  activeMs?: number
+  limits?: AgentRunLimits
   startedAt: string
   endedAt?: string | null
+}
+
+export interface ReplayExecution {
+  mode: "strict" | "live"
+  trace: AgentTrace
+  toolResults: Record<string, JsonValue[]>
+  pinned: ReplayPin
+  prefixSteps?: Record<string, AgentStep[][]>
 }
 
 export interface AgentRunOptions {
@@ -512,6 +589,12 @@ export interface AgentRunOptions {
   idempotencyKey?: string | null
   model?: AgentModel
   budget?: AgentBudget
+  parentRunId?: string | null
+  rootRunId?: string | null
+  handoffDepth?: number
+  ancestry?: string[]
+  delegationToken?: string | null
+  replay?: ReplayExecution
 }
 
 export interface AgentRunResult {
@@ -524,6 +607,10 @@ export interface AgentRunResult {
 
 export interface AgentTrace extends BaseRecord {
   runId: string
+  /** Append-only trace revision, strictly increasing per run. */
+  version?: number
+  previousTraceId?: string | null
+  contentHash?: string | null
   agentId: string
   agentVersion: number
   status: AgentRunStatus
@@ -531,7 +618,26 @@ export interface AgentTrace extends BaseRecord {
   redacted: boolean
   tokens: number
   cost: number
+  model?: string | null
+  toolHashes?: Record<string, string>
   tenantId?: string | null
+}
+
+export type ReplayMode = "strict" | "live"
+export type ReplayStatus = "matched" | "diverged"
+
+export interface ReplayPin {
+  agentVersion: number
+  model?: string | null
+  tools?: Record<string, string>
+}
+
+export interface ReplayDifference {
+  kind: string
+  path: string
+  expected?: unknown
+  actual?: unknown
+  explanation?: string
 }
 
 export interface AgentReplay extends BaseRecord {
@@ -539,8 +645,101 @@ export interface AgentReplay extends BaseRecord {
   agentId: string
   agentVersion: number
   replayedAt: string
+  mode?: ReplayMode
+  status?: ReplayStatus
+  pinned?: ReplayPin
+  manifest?: string[]
   differences: string[]
+  details?: ReplayDifference[]
   trace: AgentTrace
+}
+
+// ---------------------------------------------------------------------------
+// Handoff and delegation
+// ---------------------------------------------------------------------------
+
+export type HandoffBudgetMode = "transfer" | "share"
+export type HandoffFailureOwner = "parent" | "child"
+export type HandoffStatus = "completed" | "failed" | "cancelled" | "budget_exhausted"
+
+export interface AgentHandoff extends BaseRecord {
+  parentRunId: string
+  childRunId: string
+  parentAgentId: string
+  parentAgentVersion: number
+  targetAgentId: string
+  targetAgentVersion: number
+  depth: number
+  budgetMode: HandoffBudgetMode
+  budget: AgentBudget
+  failureOwner: HandoffFailureOwner
+  status: HandoffStatus
+  result?: string | null
+  error?: string | null
+  tenantId?: string | null
+}
+
+export type DelegationStatus = "issued" | "consumed" | "revoked" | "expired"
+
+export interface DelegationTokenRecord extends BaseRecord {
+  jti: string
+  tokenHash: string
+  issuer: string
+  subjectId: string
+  actorId?: string | null
+  agentId?: string | null
+  audience: string
+  scopes: string[]
+  issuedAt: string
+  expiresAt: string
+  consumedAt?: string | null
+  revokedAt?: string | null
+  status: DelegationStatus
+  parentJti?: string | null
+  tenantId?: string | null
+}
+
+// ---------------------------------------------------------------------------
+// MCP
+// ---------------------------------------------------------------------------
+
+export type McpTransportKind = "memory" | "http" | "sse" | "stdio"
+export type McpSchemaPolicy = "block" | "allow"
+
+export interface McpServerRegistration extends BaseRecord {
+  name: string
+  description: string
+  transport: McpTransportKind
+  endpoint?: string | null
+  trusted: boolean
+  allowedTools: string[]
+  sensitiveTools: string[]
+  scopes: string[]
+  quotaPerMinute: number
+  timeoutMs?: number | null
+  schemaPolicy: McpSchemaPolicy
+  tenantId?: string | null
+  metadata?: JsonObject
+}
+
+export interface McpToolSnapshot extends BaseRecord {
+  serverId: string
+  serverName: string
+  toolName: string
+  description: string
+  inputSchema: JsonObject
+  outputSchema?: JsonObject
+  schemaHash: string
+  version?: string | null
+  tenantId?: string | null
+}
+
+export interface McpToolDescriptor {
+  name: string
+  description?: string
+  inputSchema: JsonObject
+  outputSchema?: JsonObject
+  version?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -585,8 +784,13 @@ export type ApprovalStatus = "pending" | "approved" | "denied" | "expired"
 export interface ApprovalRequest extends BaseRecord {
   runId: string
   agentId: string
+  agentVersion?: number | null
   stepId?: string | null
   toolName: string
+  toolVersion?: string | null
+  toolHash?: string | null
+  schemaHash?: string | null
+  argsHash?: string | null
   args: JsonObject
   status: ApprovalStatus
   requestedBy?: string | null
@@ -678,8 +882,15 @@ export interface AgentModelResponse {
   cost?: number
 }
 
+export interface AgentModelEstimate {
+  tokens?: number
+  cost?: number
+}
+
 export interface AgentModel {
   readonly name: string
+  /** Optional conservative estimate reserved before the paid call. */
+  estimate?(request: AgentModelRequest): AgentModelEstimate
   complete(request: AgentModelRequest): Promise<AgentModelResponse>
 }
 
@@ -703,6 +914,10 @@ export interface Repository<T extends BaseRecord> {
   count(where?: Partial<T>): Promise<number>
   create(data: Omit<T, "id" | "createdAt" | "updatedAt"> & Partial<Pick<T, "id" | "createdAt" | "updatedAt">>): Promise<T>
   update(id: string, patch: Partial<T>): Promise<T | null>
+  /** Atomic compare-and-swap on `revision`; required for single-writer runs. */
+  compareAndSwap?(id: string, expectedRevision: number, patch: Partial<T>): Promise<T | null>
+  /** Atomic uniqueness guard for idempotency keys. */
+  findOrCreate?(where: Partial<T>, data: Omit<T, "id" | "createdAt" | "updatedAt"> & Partial<Pick<T, "id" | "createdAt" | "updatedAt">>): Promise<{record: T; created: boolean}>
   delete(id: string): Promise<boolean>
   clear(): Promise<void>
 }
@@ -722,6 +937,10 @@ export interface AgentsAdapter {
   readonly traces: Repository<AgentTrace>
   readonly replays: Repository<AgentReplay>
   readonly evals: Repository<AgentEvalRun>
+  readonly handoffs: Repository<AgentHandoff>
+  readonly delegations: Repository<DelegationTokenRecord>
+  readonly mcpServers: Repository<McpServerRegistration>
+  readonly mcpTools: Repository<McpToolSnapshot>
   transaction<T>(fn: (adapter: AgentsAdapter) => Promise<T>): Promise<T>
 }
 

@@ -60,7 +60,7 @@ export abstract class AgentDomainCommand extends RaitonCommand {
 export default class AgentCommand extends AgentDomainCommand {
   readonly name = "agent"
   readonly description = "Runtime d'agents agent-native (@raiton/agents)"
-  readonly version = "0.1.0"
+  readonly version = "0.3.0"
 
   register(): void {
     const agent = this.agentParent
@@ -91,7 +91,7 @@ export default class AgentCommand extends AgentDomainCommand {
     })
 
     this.define(agent, "list", "Liste les définitions d'agents", command => {
-      command.option("--status <statut>", "draft, active, retired").option("--json", "Sortie JSON")
+      command.option("--status <statut>", "draft, active, retired").option("--tenant <id>").option("--json", "Sortie JSON")
         .action((cmd: Command) => this.done(this.service.list(this.options(cmd)), this.options(cmd)))
     })
 
@@ -113,12 +113,13 @@ export default class AgentCommand extends AgentDomainCommand {
         .option("--input <json>", "Entrée structurée JSON")
         .option("--principal <id>").option("--tenant <id>").option("--actor <id>")
         .option("--scopes <liste>", "Scopes séparés par des virgules")
+        .option("--delegation-token <jeton>", "Jeton on-behalf-of")
         .option("--json", "Sortie JSON")
         .action((agentName: string, goal: string, cmd: Command) => this.done(this.service.run({...this.options(cmd), agent: agentName, goal}), this.options(cmd)))
     })
 
     this.define(agent, "inspect", "Affiche l'état, les étapes et la trace d'un run", command => {
-      command.argument("<runId>", "Identifiant du run").option("--json", "Sortie JSON")
+      command.argument("<runId>", "Identifiant du run").option("--tenant <id>").option("--json", "Sortie JSON")
         .action((runId: string, cmd: Command) => this.done(this.service.inspect({...this.options(cmd), runId}), this.options(cmd)))
     })
 
@@ -129,6 +130,85 @@ export default class AgentCommand extends AgentDomainCommand {
         .option("--gate", "Active la porte de non-régression")
         .option("--json", "Sortie JSON")
         .action((agentName: string, cmd: Command) => this.done(this.service.eval({...this.options(cmd), agent: agentName}), this.options(cmd)))
+    })
+
+    this.define(agent, "replay", "Rejoue une exécution en mode strict ou live", command => {
+      command.argument("<runId>", "Identifiant du run")
+        .option("--mode <mode>", "strict, live", "strict")
+        .option("--tenant <id>")
+        .option("--json", "Sortie JSON")
+        .action((runId: string, cmd: Command) => this.done(this.service.replay({...this.options(cmd), runId}), this.options(cmd)))
+    })
+
+    this.define(agent, "handoff", "Délègue une exécution à un autre agent", command => {
+      command.argument("<parentRunId>", "Run parent")
+        .argument("<target>", "Agent cible")
+        .option("--goal <objectif>", "Objectif du handoff")
+        .option("--input <json>", "Entrée structurée JSON")
+        .option("--budget-mode <mode>", "transfer, share")
+        .option("--failure-owner <owner>", "parent, child")
+        .option("--json", "Sortie JSON")
+        .action((parentRunId: string, target: string, cmd: Command) => this.done(
+          this.service.handoff({...this.options(cmd), parentRunId, target}),
+          this.options(cmd),
+        ))
+    })
+
+    this.define(agent, "delegate", "Émet un jeton de délégation on-behalf-of", command => {
+      command.argument("<subject>", "Principal sujet")
+        .option("--actor <id>", "Acteur effectif")
+        .option("--agent <nom>", "Agent cible")
+        .option("--audience <audience>", "Audience du jeton")
+        .option("--scopes <liste>", "Scopes séparés par des virgules")
+        .option("--ttl <secondes>", "Durée de vie")
+        .option("--tenant <id>")
+        .option("--json", "Sortie JSON")
+        .action((subject: string, cmd: Command) => this.done(this.service.delegate({...this.options(cmd), subject}), this.options(cmd)))
+    })
+
+    this.define(agent, "revoke-delegation", "Révoque un jeton de délégation", command => {
+      command.argument("<jti>", "Identifiant du jeton")
+        .option("--json", "Sortie JSON")
+        .action((jti: string, cmd: Command) => this.done(this.service.revokeDelegation({...this.options(cmd), jti}), this.options(cmd)))
+    })
+
+    const mcp = this.define(agent, "mcp", "Registre, découverte et appels MCP", command => {
+      command.description("Registre de confiance, découverte et appels MCP")
+    })
+
+    this.define(mcp, "trust", "Approuve un serveur MCP dans le registre de confiance", command => {
+      command.argument("<name>", "Nom du serveur")
+        .option("--transport <transport>", "memory, http, sse, stdio", "memory")
+        .option("--tools <liste>", "Allowlist d'outils séparés par des virgules")
+        .option("--sensitive-tools <liste>", "Outils sensibles")
+        .option("--scopes <liste>", "Scopes requis")
+        .option("--quota <nombre>", "Quota par minute")
+        .option("--schema-policy <policy>", "block, allow")
+        .option("--tenant <id>")
+        .option("--json", "Sortie JSON")
+        .action((name: string, cmd: Command) => this.done(this.service.mcpTrust({...this.options(cmd), name}), this.options(cmd)))
+    })
+
+    this.define(mcp, "discover", "Découvre les outils d'un serveur MCP approuvé", command => {
+      command.argument("<name>", "Nom du serveur")
+        .option("--no-register", "Ne pas enregistrer les outils dans le registre")
+        .option("--tenant <id>")
+        .option("--json", "Sortie JSON")
+        .action((name: string, cmd: Command) => this.done(this.service.mcpDiscover({...this.options(cmd), name}), this.options(cmd)))
+    })
+
+    this.define(mcp, "call", "Appelle un outil MCP exposé par le module", command => {
+      command.argument("<name>", "Nom de l'outil MCP (ex. agent.list)")
+        .option("--args <json>", "Arguments JSON")
+        .option("--scopes <liste>", "Scopes séparés par des virgules")
+        .option("--tenant <id>")
+        .option("--json", "Sortie JSON")
+        .action((name: string, cmd: Command) => this.done(this.service.mcpCall({...this.options(cmd), name}), this.options(cmd)))
+    })
+
+    this.define(mcp, "list", "Liste les serveurs MCP approuvés", command => {
+      command.option("--tenant <id>").option("--json", "Sortie JSON")
+        .action((cmd: Command) => this.done(this.service.mcpList(this.options(cmd)), this.options(cmd)))
     })
 
     this.define(agent, "generate", "Génère le schéma SQL et le squelette d'adaptateur", command => {
@@ -142,7 +222,7 @@ export default class AgentCommand extends AgentDomainCommand {
 
     this.define(agent, "serve", "Expose les agents comme outils MCP", command => {
       command.option("--json", "Sortie JSON")
-        .action((cmd: Command) => this.done(this.service.serve(), this.options(cmd)))
+        .action((cmd: Command) => this.done(this.service.serve(this.options(cmd)), this.options(cmd)))
     })
 
     agent.action((cmd: Command) => this.done(this.service.doctor(this.options(cmd)), this.options(cmd)))

@@ -11,6 +11,7 @@ import type {
 import {AGENT_ERRORS, AgentError} from "./errors.ts"
 import {validateSchema} from "./utils/schema.ts"
 import {withTimeout, TimeoutError} from "./utils/async.ts"
+import {hashValue} from "./utils/redact.ts"
 
 const TOOL_NAME = /^[a-zA-Z][a-zA-Z0-9_.-]*$/
 
@@ -53,6 +54,11 @@ export class ToolRegistry {
       source: input.source ?? "code",
       enabled: input.enabled ?? true,
       timeoutMs: input.timeoutMs,
+      version: input.version ?? "1",
+      hash: hashValue({inputSchema, outputSchema: input.outputSchema ?? null}),
+      egress: input.egress ?? [],
+      estimatedTokens: input.estimatedTokens,
+      estimatedCost: input.estimatedCost,
       metadata: input.metadata ?? {},
     }
     if (input.handler) this.handlers.set(name, input.handler)
@@ -129,7 +135,7 @@ export class ToolRegistry {
     return true
   }
 
-  async execute(tool: ToolDefinition, args: JsonObject, context: ToolContext): Promise<ToolExecution> {
+  async execute(tool: ToolDefinition, args: JsonObject, context: ToolContext, maxTimeoutMs?: number): Promise<ToolExecution> {
     const validation = validateSchema(tool.inputSchema as Record<string, any>, args)
     if (!validation.valid) {
       throw new AgentError(AGENT_ERRORS.TOOL_INPUT_INVALID, {
@@ -145,11 +151,24 @@ export class ToolRegistry {
       })
     }
     const started = Date.now()
+    const configured = tool.timeoutMs ?? contextTimeout(context) ?? this.config.planning.timeoutMs
+    const timeoutMs = maxTimeoutMs === undefined
+      ? configured
+      : Math.max(1, Math.min(configured, maxTimeoutMs))
     try {
       const result = await withTimeout(
         Promise.resolve(handler(args, context)),
-        tool.timeoutMs ?? contextTimeout(context) ?? this.config.planning.timeoutMs,
+        timeoutMs,
       )
+      if (tool.outputSchema) {
+        const output = validateSchema(tool.outputSchema as Record<string, any>, result)
+        if (!output.valid) {
+          throw new AgentError(AGENT_ERRORS.TOOL_OUTPUT_INVALID, {
+            tool: tool.name,
+            errors: output.errors,
+          })
+        }
+      }
       return {result, durationMs: Date.now() - started}
     } catch (error: any) {
       if (error instanceof TimeoutError) {

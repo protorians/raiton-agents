@@ -1,4 +1,5 @@
 import type {
+  AgentContext,
   AgentDefinition,
   AgentDefinitionInput,
   AgentEvalRun,
@@ -13,6 +14,10 @@ import type {
   AgentsHealthReport,
   ApprovalDecision,
   HealthCheck,
+  JsonObject,
+  McpServerRegistration,
+  McpToolSnapshot,
+  ReplayMode,
 } from "./types.ts"
 import {CONTRACT_VERSION, RAITON_SUPPORTED_RANGE, resolveAgentsConfig, validateCapabilityComposition} from "./config.ts"
 import {AGENT_ERRORS, AgentError} from "./errors.ts"
@@ -27,6 +32,10 @@ import {EvalService} from "./evals.ts"
 import {AgentRunner} from "./runner.ts"
 import {AgentEventPublisher, AGENT_EVENTS, type AgentLifecycleEvent} from "./events.ts"
 import type {HarvestedAgent} from "./decorators.ts"
+import {DelegationService, type DelegationRequest} from "./delegation.ts"
+import {HandoffService, type HandoffOutcome, type HandoffRequest} from "./handoff.ts"
+import {McpClientService, type McpClientOptions, type McpTrustInput, type McpTransport} from "./mcp-client.ts"
+import {McpServerService, type McpCallContext} from "./mcp-server.ts"
 
 export interface AgentKernelOptions {
   adapter?: AgentsAdapter
@@ -34,7 +43,17 @@ export interface AgentKernelOptions {
   now?: () => number
   onEvent?: (event: AgentLifecycleEvent) => void
   validateCapabilities?: boolean
+  delegationSigningKey?: string | Uint8Array
+  mcpTransports?: McpTransport[]
+  /**
+   * Trusted context resolver for CQRS/CLI surfaces. Without it, client-provided
+   * tenant/principal/actor/scopes are rejected and the run executes with no
+   * ambient identity (fail-closed in multi-tenant mode).
+   */
+  resolveContext?: (payload: Record<string, any>) => AgentContext | Promise<AgentContext>
 }
+
+const CLIENT_CONTEXT_FIELDS = ["tenantId", "principalId", "actorId", "scopes"] as const
 
 export class AgentKernel {
   readonly config: AgentsConfig
@@ -49,12 +68,18 @@ export class AgentKernel {
   readonly evals: EvalService
   readonly runner: AgentRunner
   readonly events: AgentEventPublisher
+  readonly delegation: DelegationService
+  readonly handoffService: HandoffService
+  readonly mcpClient: McpClientService
+  readonly mcpServer: McpServerService
   private readonly now: () => number
+  private readonly resolveTrustedContext?: AgentKernelOptions["resolveContext"]
 
   constructor(config: AgentsConfig, adapter: AgentsAdapter, options: AgentKernelOptions = {}) {
     this.config = config
     this.adapter = adapter
     this.now = options.now ?? (() => Date.now())
+    this.resolveTrustedContext = options.resolveContext
     this.events = new AgentEventPublisher()
     if (options.onEvent) this.events.onEvent(options.onEvent)
     this.registry = new AgentRegistry(adapter, config)
@@ -67,6 +92,10 @@ export class AgentKernel {
     this.evals = new EvalService(adapter, config, {
       run: (agent, runOptions) => this.runner.run(agent, runOptions),
     })
+    this.delegation = new DelegationService(adapter, config, {
+      signingKey: options.delegationSigningKey,
+      now: this.now,
+    })
     this.runner = new AgentRunner({
       adapter,
       config,
@@ -78,9 +107,35 @@ export class AgentKernel {
       sandbox: this.sandbox,
       traces: this.traces,
       events: this.events,
+      delegation: this.delegation,
       model: options.model,
       now: this.now,
     })
+    this.handoffService = new HandoffService({
+      adapter,
+      config,
+      registry: this.registry,
+      traces: this.traces,
+      events: this.events,
+      now: this.now,
+      run: (agent, runOptions) => this.runner.run(agent, runOptions),
+    })
+    this.runner.setHandoff(this.handoffService)
+    const mcpOptions: McpClientOptions = {
+      transports: options.mcpTransports ?? [],
+      events: this.events,
+      now: this.now,
+    }
+    this.mcpClient = new McpClientService(adapter, config, this.tools, mcpOptions)
+    this.mcpServer = new McpServerService(config, {
+      run: (agent, runOptions) => this.runner.run(agent, runOptions),
+      inspect: (runId, inspectContext) => this.runner.inspect(runId, inspectContext),
+      listAgents: filter => this.registry.list({status: filter?.status as any, tenantId: filter?.tenantId}),
+      approve: (approvalId, decision) => this.runner.approve(approvalId, decision),
+      cancel: (runId, reason, cancelContext) => this.runner.cancel(runId, reason, cancelContext),
+      replay: (runId, replayOptions) => this.runner.replay(runId, replayOptions),
+      evaluate: (agent, scenarios, evalOptions) => this.evaluate(agent, scenarios, evalOptions),
+    }, this.now, this.events)
   }
 
   validate(): this {
@@ -170,6 +225,30 @@ export class AgentKernel {
     return this.health()
   }
 
+  /**
+   * Resolves the effective context for a semi-trusted surface (CQRS, CLI).
+   * Client-supplied identity fields are never trusted: they are either replaced
+   * by the configured resolver or rejected with an auditable stable error.
+   */
+  async resolveContext(payload: Record<string, any> = {}): Promise<AgentContext> {
+    if (this.resolveTrustedContext) return this.resolveTrustedContext(payload)
+    const attempted = CLIENT_CONTEXT_FIELDS.filter(field => payload[field] !== undefined)
+    if (attempted.length > 0) {
+      await this.events.publish(AGENT_EVENTS.AgentContextRejected, {
+        surface: "cqrs",
+        fields: attempted,
+        code: AGENT_ERRORS.SCOPE_ESCALATION_BLOCKED.code,
+      })
+      throw new AgentError(AGENT_ERRORS.SCOPE_ESCALATION_BLOCKED, {
+        fields: attempted,
+        surface: "cqrs",
+      })
+    }
+    return {
+      correlationId: typeof payload.correlationId === "string" ? payload.correlationId : null,
+    }
+  }
+
   async defineAgent(input: AgentDefinitionInput): Promise<AgentDefinition> {
     return this.registry.define(input)
   }
@@ -192,24 +271,85 @@ export class AgentKernel {
     return this.runner.run(agentOrName, options)
   }
 
-  async approve(approvalId: string, decision: ApprovalDecision): Promise<AgentRunResult> {
-    return this.runner.approve(approvalId, decision)
+  async approve(approvalId: string, decision: ApprovalDecision, options: {context?: AgentContext} = {}): Promise<AgentRunResult> {
+    return this.runner.approve(approvalId, decision, options)
   }
 
-  async cancel(runId: string, reason?: string): Promise<AgentRunResult> {
-    return this.runner.cancel(runId, reason)
+  async cancel(runId: string, reason?: string, context?: {tenantId?: string | null}): Promise<AgentRunResult> {
+    return this.runner.cancel(runId, reason, context)
   }
 
-  async inspect(runId: string) {
-    return this.runner.inspect(runId)
+  async inspect(runId: string, context?: {tenantId?: string | null}) {
+    return this.runner.inspect(runId, context)
   }
 
-  async replay(runId: string): Promise<{original: any; replayed: AgentRunResult; differences: string[]; replay: AgentReplay}> {
-    return this.runner.replay(runId)
+  async replay(runId: string, options: {mode?: ReplayMode; model?: AgentModel; context?: {tenantId?: string | null}} = {}): Promise<{
+    original: any
+    replayed: AgentRunResult
+    differences: string[]
+    details: any[]
+    manifest: string[]
+    mode: ReplayMode
+    replay: AgentReplay
+  }> {
+    return this.runner.replay(runId, options)
+  }
+
+  async handoff(parentRunId: string, request: Omit<HandoffRequest, "parentRunId">): Promise<HandoffOutcome> {
+    return this.runner.handoff(parentRunId, request)
+  }
+
+  async delegate(input: DelegationRequest) {
+    const issued = await this.delegation.issue(input)
+    await this.events.publish(AGENT_EVENTS.AgentDelegationIssued, {
+      jti: issued.claims.jti,
+      subjectId: issued.claims.sub,
+      audience: issued.claims.aud,
+      scopes: issued.claims.scope,
+      expiresAt: issued.record.expiresAt,
+    }, {tenantId: input.tenantId, actorId: input.actorId, correlationId: null})
+    return issued
+  }
+
+  async revokeDelegation(jti: string) {
+    const record = await this.delegation.revoke(jti)
+    await this.events.publish(AGENT_EVENTS.AgentDelegationRevoked, {
+      jti: record.jti,
+      subjectId: record.subjectId,
+    }, {tenantId: record.tenantId, actorId: record.actorId})
+    return record
+  }
+
+  async trustMcpServer(input: McpTrustInput): Promise<McpServerRegistration> {
+    return this.mcpClient.trust(input)
+  }
+
+  async discoverMcpServer(name: string, context: {tenantId?: string | null} = {}): Promise<McpToolSnapshot[]> {
+    const tools = await this.mcpClient.discover(name, context)
+    await this.events.publish(AGENT_EVENTS.AgentMcpDiscovered, {
+      server: name,
+      tools: tools.length,
+    }, {tenantId: context.tenantId})
+    return tools
+  }
+
+  async registerMcpTools(name: string, context: {tenantId?: string | null} = {}): Promise<number> {
+    const registered = await this.mcpClient.registerTools(name, context)
+    await this.events.publish(AGENT_EVENTS.AgentMcpDiscovered, {
+      server: name,
+      tools: registered,
+    }, {tenantId: context.tenantId})
+    return registered
+  }
+
+  async mcpCall(name: string, args: JsonObject, context: McpCallContext = {}): Promise<unknown> {
+    return this.mcpServer.callTool(name, args, context)
   }
 
   async evaluate(agentOrName: AgentDefinition | string, scenarios: AgentScenario[] | unknown, options: {tenantId?: string | null; gate?: boolean} = {}): Promise<AgentEvalRun> {
-    const agent = typeof agentOrName === "string" ? await this.registry.get(agentOrName) : agentOrName
+    const agent = typeof agentOrName === "string"
+      ? await this.registry.get(agentOrName, undefined, options.tenantId ?? null)
+      : agentOrName
     const parsed = Array.isArray(scenarios) ? scenarios : this.evals.parseScenarios(scenarios)
     const result = await this.evals.run(agent, parsed, {tenantId: options.tenantId})
     if (options.gate ?? this.config.evals.gate) this.evals.assertGate(result)
@@ -232,7 +372,16 @@ export function createAgentKernel(
   options: AgentKernelOptions = {},
 ): AgentKernel {
   const isResolved = (value: any): value is AgentsConfig =>
-    Boolean(value && value.planning && value.sandbox && value.traces && value.evals)
+    Boolean(
+      value
+      && value.planning
+      && value.sandbox
+      && value.traces
+      && value.evals
+      && value.handoff
+      && value.delegation
+      && value.mcp?.client?.allowedTransports,
+    )
   const config = isResolved(input) ? input : resolveAgentsConfig(input)
   const adapter = options.adapter ?? new MemoryAgentsAdapter()
   return new AgentKernel(config, adapter, options).validate()

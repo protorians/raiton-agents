@@ -5,7 +5,7 @@ export const RunBody = t.object({
   goal: t.string(),
   input: t.optional(t.any()),
   budget: t.optional(t.any()),
-  scopes: t.optional(t.array(t.string())),
+  delegationToken: t.optional(t.string()),
 })
 
 export const ApproveBody = t.object({
@@ -22,6 +22,49 @@ export const EvalBody = t.object({
   gate: t.optional(t.boolean()),
 })
 
-export const ReplayBody = t.object({runId: t.string()})
+export const ReplayBody = t.object({runId: t.string(), mode: t.optional(t.string())})
+
+export const HandoffBody = t.object({
+  parentRunId: t.string(),
+  target: t.string(),
+  goal: t.optional(t.string()),
+  input: t.optional(t.any()),
+  budget: t.optional(t.any()),
+  budgetMode: t.optional(t.string()),
+  failureOwner: t.optional(t.string()),
+})
+
+export const DelegateBody = t.object({
+  subjectId: t.string(),
+  actorId: t.optional(t.string()),
+  agentId: t.optional(t.string()),
+  audience: t.optional(t.string()),
+  scopes: t.array(t.string()),
+  subjectScopes: t.optional(t.array(t.string())),
+  ttlSeconds: t.optional(t.number()),
+  parentJti: t.optional(t.string()),
+})
+
+export const RevokeDelegationBody = t.object({jti: t.string()})
+
+export const McpTrustBody = t.object({
+  name: t.string(),
+  description: t.optional(t.string()),
+  transport: t.string(),
+  endpoint: t.optional(t.string()),
+  allowedTools: t.array(t.string()),
+  sensitiveTools: t.optional(t.array(t.string())),
+  scopes: t.optional(t.array(t.string())),
+  quotaPerMinute: t.optional(t.number()),
+  timeoutMs: t.optional(t.number()),
+  schemaPolicy: t.optional(t.string()),
+})
+
+export const McpDiscoverBody = t.object({
+  name: t.string(),
+  registerTools: t.optional(t.boolean()),
+})
+
+export const McpCallBody = t.object({name: t.string(), args: t.optional(t.any())})
 
 export const View = t.any()
