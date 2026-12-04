@@ -2,6 +2,8 @@ import {CommandHandler, QueryHandler} from "raiton/cqrs"
 import {AgentRuntime, type AgentKernel} from "../kernel.ts"
 import type {AgentContext, AgentRunOptions} from "../types.ts"
 import {AGENT_ERRORS, AgentError} from "../errors.ts"
+import {evaluateReadiness, type ReadinessEvidence} from "../readiness.ts"
+import {signingKeyFromEnv} from "../attestation.ts"
 import * as C from "./contracts.ts"
 
 function currentKernel(): AgentKernel {
@@ -20,6 +22,7 @@ async function runOptions(kernel: AgentKernel, payload: Record<string, any>): Pr
     idempotencyKey: payload.idempotencyKey,
     budget: payload.budget,
     delegationToken: payload.delegationToken,
+    traceparent: payload.traceparent,
   }
 }
 
@@ -77,6 +80,10 @@ export class EvalAgentHandler {
     return kernel.evaluate(message.payload.agent, message.payload.scenarios, {
       tenantId: context.tenantId ?? null,
       gate: message.payload.gate,
+      baselineId: message.payload.baselineId,
+      requireBaseline: message.payload.requireBaseline,
+      publishBaseline: message.payload.publishBaseline,
+      publishedBy: context.actorId ?? context.principalId ?? null,
     })
   }
 }
@@ -253,5 +260,79 @@ export class ListMcpServersHandler {
     const kernel = currentKernel()
     const context = await contextOf(kernel, message.payload)
     return kernel.mcpClient.listServers(context.tenantId ?? null)
+  }
+}
+
+@QueryHandler(C.DiagnosticsQuery)
+export class DiagnosticsHandler {
+  async handle(_message?: any) {
+    return currentKernel().health()
+  }
+}
+
+@CommandHandler(C.KillSwitchCommand)
+export class KillSwitchHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.sandbox.kill(message.payload.target, message.payload.reason, {
+      tenantId: context.tenantId ?? null,
+      activatedBy: context.actorId ?? context.principalId ?? null,
+    })
+  }
+}
+
+@CommandHandler(C.ReviveSwitchCommand)
+export class ReviveSwitchHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.sandbox.revive(message.payload.target, {actorId: context.actorId ?? context.principalId ?? null})
+  }
+}
+
+@QueryHandler(C.AuditVerifyQuery)
+export class AuditVerifyHandler {
+  async handle(_message?: any) {
+    return currentKernel().audit.verify()
+  }
+}
+
+@QueryHandler(C.AuditExportQuery)
+export class AuditExportHandler {
+  async handle(_message?: any) {
+    return currentKernel().audit.export()
+  }
+}
+
+@CommandHandler(C.RetentionPurgeCommand)
+export class RetentionPurgeHandler {
+  async handle(_message?: any) {
+    return currentKernel().governance.purge()
+  }
+}
+
+@QueryHandler(C.DsrExportQuery)
+export class DsrExportHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    const context = await contextOf(kernel, message.payload)
+    return kernel.governance.exportSubject({
+      principalId: message.payload.principalId,
+      tenantId: message.payload.tenantId ?? context.tenantId ?? null,
+      requestedBy: context.actorId ?? context.principalId ?? null,
+    })
+  }
+}
+
+@QueryHandler(C.ReadinessQuery)
+export class ReadinessHandler {
+  async handle(message: any) {
+    const kernel = currentKernel()
+    return evaluateReadiness(
+      (message.payload.evidence ?? {}) as ReadinessEvidence,
+      kernel.config,
+      {key: signingKeyFromEnv()},
+    )
   }
 }

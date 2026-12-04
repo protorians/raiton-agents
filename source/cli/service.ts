@@ -19,6 +19,18 @@ import {AgentKernel, AgentRuntime, createAgentKernel} from "../kernel.ts"
 import {AgentError, isAgentError, AGENT_ERRORS} from "../errors.ts"
 import {FakeAgentModel} from "../models.ts"
 import {buildPlan, applyPlan, type Dialect, type Orm, type PersistencePlan} from "../persistence/generator.ts"
+import {
+  ATTESTATION_KEY_ENV,
+  signAttestation,
+  type AttestationKind,
+  type SignedAttestation,
+} from "../attestation.ts"
+import {
+  DECISION_CATALOG,
+  evaluateReadiness,
+  type NfrReport,
+  type ReadinessEvidence,
+} from "../readiness.ts"
 
 export interface CliResult {
   code: number
@@ -61,6 +73,20 @@ function write(workdir: string, relative: string, content: string, files: string
   fs.mkdirSync(path.dirname(target), {recursive: true})
   fs.writeFileSync(target, content, "utf-8")
   files.push(relative)
+}
+
+function readJsonFile<T>(target: string, fallback: T): T {
+  if (!fs.existsSync(target)) return fallback
+  try {
+    return JSON.parse(fs.readFileSync(target, "utf-8")) as T
+  } catch {
+    return fallback
+  }
+}
+
+function writeJsonFile(target: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(target), {recursive: true})
+  fs.writeFileSync(target, `${JSON.stringify(value, null, 2)}\n`, "utf-8")
 }
 
 function agentFileContent(name: string, options: Record<string, any>): string {
@@ -302,6 +328,7 @@ export class AgentsCliService {
         actorId: options.actor ?? null,
         scopes: list(options.scopes),
         delegationToken: options.delegationToken ?? null,
+        traceparent: options.traceparent ?? null,
         model: new FakeAgentModel(),
       })
       return result(outcome.run.status === "completed" ? EXIT.success : EXIT.refused, {
@@ -342,7 +369,12 @@ export class AgentsCliService {
       const scenarios = JSON.parse(fs.readFileSync(dataset, "utf-8")) as AgentScenario[] | {scenarios: AgentScenario[]}
       const kernel = await this.kernel()
       const resolved = await this.loadAgent(kernel, name, options.file)
-      const report = await kernel.evaluate(resolved, scenarios, {gate: boolean(options.gate, false)})
+      const report = await kernel.evaluate(resolved, scenarios, {
+        gate: boolean(options.gate, false),
+        baselineId: options.baseline,
+        publishBaseline: boolean(options.publishBaseline, false),
+        publishedBy: options.actor ?? null,
+      })
       return result(report.status === "passed" ? EXIT.success : EXIT.refused, report, `Évaluation ${report.status} (score ${report.score.toFixed(2)}).`)
     } catch (error) {
       return errorResult(error)
@@ -479,8 +511,218 @@ export class AgentsCliService {
     }
   }
 
-  async generate(options: Record<string, any> = {}): Promise<CliResult> {
+  async decide(options: Record<string, any> = {}): Promise<CliResult> {
     try {
+      const id = String(options.id ?? options.decisionId ?? "").toUpperCase()
+      const decision = DECISION_CATALOG.find(item => item.id === id)
+      if (!decision) {
+        return result(EXIT.usage, {error: true, code: "AGENT_DECISION_UNKNOWN", available: DECISION_CATALOG.map(item => item.id)}, `Décision inconnue « ${id} ».`)
+      }
+      const keyEnv = String(options.keyEnv ?? ATTESTATION_KEY_ENV)
+      const key = process.env[keyEnv]
+      if (!key) {
+        return result(EXIT.usage, {error: true, code: "AGENT_ATTESTATION_KEY_MISSING", keyEnv}, `Définir la clé ${keyEnv}.`)
+      }
+      const status = String(options.decision ?? options.status ?? "accepted")
+      if (!["accepted", "rejected", "deferred"].includes(status)) {
+        return result(EXIT.usage, {error: true, code: "AGENT_DECISION_STATUS_INVALID", status}, "Statut : accepted, rejected ou deferred.")
+      }
+      const record = signAttestation({
+        kind: "decision",
+        id,
+        owner: String(options.owner ?? "product-owner"),
+        role: String(options.role ?? "product-owner"),
+        subject: status,
+        evidence: list(options.evidence ?? options.evidenceFiles),
+        note: options.note ? String(options.note) : null,
+      }, key)
+      const target = path.join(this.workdir, "release", "decisions.json")
+      const decisions = readJsonFile<Record<string, SignedAttestation>>(target, {})
+      decisions[id] = record
+      writeJsonFile(target, decisions)
+      return result(EXIT.success, record, `Décision ${id} ${status} signée.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async attest(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kind = String(options.kind ?? "") as AttestationKind
+      if (!["threat-model", "retention-policy", "dsr-owner", "quorum", "nfr", "decision"].includes(kind)) {
+        return result(EXIT.usage, {error: true, code: "AGENT_ATTESTATION_KIND_INVALID", kind}, "Type d'attestation invalide.")
+      }
+      const keyEnv = String(options.keyEnv ?? ATTESTATION_KEY_ENV)
+      const key = process.env[keyEnv]
+      if (!key) {
+        return result(EXIT.usage, {error: true, code: "AGENT_ATTESTATION_KEY_MISSING", keyEnv}, `Définir la clé ${keyEnv}.`)
+      }
+      const record = signAttestation({
+        kind,
+        id: String(options.id ?? kind),
+        owner: String(options.owner ?? "unknown-owner"),
+        role: String(options.role ?? kind),
+        subject: options.subject ? String(options.subject) : null,
+        independent: boolean(options.independent, false),
+        evidence: list(options.evidence ?? options.evidenceFiles),
+        note: options.note ? String(options.note) : null,
+      }, key)
+      const target = path.join(this.workdir, "release", "attestations.json")
+      const records = readJsonFile<SignedAttestation[]>(target, [])
+      const next = records.filter(item => !(item.kind === record.kind && item.id === record.id))
+      next.push(record)
+      writeJsonFile(target, next)
+      return result(EXIT.success, record, `Attestation ${kind}/${record.id} signée.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async readiness(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const keyEnv = String(options.keyEnv ?? ATTESTATION_KEY_ENV)
+      const key = process.env[keyEnv] ?? null
+      const release = path.join(this.workdir, "release")
+      const decisions = readJsonFile<Record<string, SignedAttestation>>(path.join(release, "decisions.json"), {})
+      const attestations = readJsonFile<SignedAttestation[]>(path.join(release, "attestations.json"), [])
+      const nfr = readJsonFile<NfrReport | null>(
+        path.join(release, "nfr.json"),
+        options.nfr ? readJsonFile<NfrReport | null>(String(options.nfr), null) : null,
+      )
+      const kernel = await this.kernel()
+      const evidence: ReadinessEvidence = {decisions, attestations, nfr}
+      const report = evaluateReadiness(evidence, kernel.config, {
+        key,
+        allowLocalEnvironment: boolean(options.allowLocal, false),
+      })
+      return result(report.status === "ready" ? EXIT.success : EXIT.diagnostic, report, report.status === "ready"
+        ? "Readiness release : prêt."
+        : `Readiness release : bloqué (${report.summary.failed} échec(s), ${report.summary.pending} en attente).`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async diagnostics(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      const report = await kernel.health()
+      return result(report.status === "unhealthy" ? EXIT.diagnostic : EXIT.success, report, `Diagnostic ${report.status}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async kill(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const target = String(options.target ?? "")
+      const reason = String(options.reason ?? "Arrêt d'urgence demandé")
+      if (!target) return result(EXIT.usage, {error: true, code: AGENT_ERRORS.SANDBOX_LIMIT.code}, "Cible requise.")
+      if (!boolean(options.yes) && !boolean(options.ci)) {
+        return result(EXIT.conflict, {error: true, code: "AGENT_CONFIRMATION_REQUIRED", target}, "Confirmer avec --yes.")
+      }
+      const kernel = await this.kernel()
+      const record = kernel.sandbox.kill(target, reason, {
+        tenantId: options.tenant ?? null,
+        activatedBy: options.actor ?? options.principal ?? null,
+      })
+      return result(EXIT.success, record, `Kill switch activé pour ${target}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async revive(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const target = String(options.target ?? "")
+      if (!target) return result(EXIT.usage, {error: true, code: AGENT_ERRORS.SANDBOX_LIMIT.code}, "Cible requise.")
+      const kernel = await this.kernel()
+      const revived = kernel.sandbox.revive(target, {actorId: options.actor ?? options.principal ?? null})
+      return result(EXIT.success, {target, revived}, revived ? `Kill switch levé pour ${target}.` : `Aucun kill switch actif pour ${target}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async audit(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      if (boolean(options.export)) {
+        const payload = await kernel.audit.export()
+        return result(EXIT.success, payload, `${payload.count} preuve(s) exportée(s).`)
+      }
+      const verification = await kernel.audit.verify()
+      return result(verification.valid ? EXIT.success : EXIT.diagnostic, verification, verification.valid
+        ? `Chaîne d'audit valide (${verification.records} preuve(s)).`
+        : `Chaîne d'audit rompue à ${verification.brokenAt}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async retention(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      if (boolean(options.purge)) {
+        if (!boolean(options.yes) && !boolean(options.ci)) {
+          return result(EXIT.conflict, {error: true, code: "AGENT_CONFIRMATION_REQUIRED"}, "Confirmer avec --yes.")
+        }
+        const outcome = await kernel.governance.purge()
+        return result(EXIT.success, outcome, `${outcome.removed} enregistrement(s) purgé(s).`)
+      }
+      if (boolean(options.holds)) return result(EXIT.success, await kernel.governance.listHolds(options.tenant))
+      return result(EXIT.success, kernel.governance.retentionMatrix(), "Matrice de rétention.")
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async dsr(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const principalId = String(options.principal ?? options.subject ?? "")
+      if (!principalId) return result(EXIT.usage, {error: true, code: AGENT_ERRORS.IDENTITY_REQUIRED.code}, "Principal requis.")
+      const kernel = await this.kernel()
+      const kind = String(options.kind ?? "export")
+      const outcome = kind === "delete"
+        ? await kernel.governance.deleteSubject({principalId, tenantId: options.tenant ?? null, requestedBy: options.actor ?? null})
+        : kind === "anonymize"
+          ? await kernel.governance.anonymizeSubject({principalId, tenantId: options.tenant ?? null, requestedBy: options.actor ?? null})
+          : await kernel.governance.exportSubject({principalId, tenantId: options.tenant ?? null, requestedBy: options.actor ?? null})
+      return result(outcome.request.status === "completed" ? EXIT.success : EXIT.refused, outcome, `DSR ${kind} ${outcome.request.status}.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async studio(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      const resources = kernel.studio()
+      return result(EXIT.success, resources, `${resources.length} ressource(s) Studio.`)
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async outbox(options: Record<string, any> = {}): Promise<CliResult> {
+    try {
+      const kernel = await this.kernel()
+      if (boolean(options.retry)) {
+        const retried = await kernel.outbox.retryFailed()
+        return result(EXIT.success, {retried}, `${retried} message(s) remis en file.`)
+      }
+      if (options.replay) {
+        const record = await kernel.outbox.replayDeadLetter(String(options.replay))
+        return result(record ? EXIT.success : EXIT.usage, record, record ? "Message replacé en file." : "Message introuvable.")
+      }
+      if (boolean(options.dead)) return result(EXIT.success, await kernel.outbox.deadLetters())
+      return result(EXIT.success, await kernel.outbox.stats(), "État de l'outbox.")
+    } catch (error) {
+      return errorResult(error)
+    }
+  }
+
+  async generate(options: Record<string, any> = {}): Promise<CliResult> {    try {
       const plan: PersistencePlan = buildPlan({
         orm: (options.orm ?? "generic") as Orm,
         dialect: (options.dialect ?? "postgres") as Dialect,

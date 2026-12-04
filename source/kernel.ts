@@ -12,6 +12,7 @@ import type {
   AgentsConfig,
   AgentsConfigInput,
   AgentsHealthReport,
+  AlertRecord,
   ApprovalDecision,
   HealthCheck,
   JsonObject,
@@ -28,7 +29,7 @@ import {AgentMemory} from "./memory.ts"
 import {ApprovalService} from "./approvals.ts"
 import {IdentityService, SandboxService} from "./identity.ts"
 import {TraceService} from "./traces.ts"
-import {EvalService} from "./evals.ts"
+import {EvalService, type EvalRunOptions} from "./evals.ts"
 import {AgentRunner} from "./runner.ts"
 import {AgentEventPublisher, AGENT_EVENTS, type AgentLifecycleEvent} from "./events.ts"
 import type {HarvestedAgent} from "./decorators.ts"
@@ -36,6 +37,18 @@ import {DelegationService, type DelegationRequest} from "./delegation.ts"
 import {HandoffService, type HandoffOutcome, type HandoffRequest} from "./handoff.ts"
 import {McpClientService, type McpClientOptions, type McpTrustInput, type McpTransport} from "./mcp-client.ts"
 import {McpServerService, type McpCallContext} from "./mcp-server.ts"
+import {ObservabilityService} from "./observability.ts"
+import {AuditService} from "./audit.ts"
+import {GovernanceService, type GovernanceHooks} from "./governance.ts"
+import {QuotaService} from "./quotas.ts"
+import {OutboxService} from "./jobs.ts"
+import {buildStudioResources, type StudioResource} from "./studio.ts"
+import {assertSinglePackage, packageRoots, registerPackage} from "./instance.ts"
+import {contractSnapshot} from "./manifest.ts"
+import {evaluateReadiness, type ReadinessEvidence, type ReadinessReport} from "./readiness.ts"
+import {signingKeyFromEnv} from "./attestation.ts"
+
+registerPackage()
 
 export interface AgentKernelOptions {
   adapter?: AgentsAdapter
@@ -45,6 +58,8 @@ export interface AgentKernelOptions {
   validateCapabilities?: boolean
   delegationSigningKey?: string | Uint8Array
   mcpTransports?: McpTransport[]
+  /** Optional vault/compliance hooks; the module owns policy hooks, not legal policy. */
+  governanceHooks?: GovernanceHooks
   /**
    * Trusted context resolver for CQRS/CLI surfaces. Without it, client-provided
    * tenant/principal/actor/scopes are rejected and the run executes with no
@@ -72,6 +87,12 @@ export class AgentKernel {
   readonly handoffService: HandoffService
   readonly mcpClient: McpClientService
   readonly mcpServer: McpServerService
+  readonly observability: ObservabilityService
+  readonly audit: AuditService
+  readonly governance: GovernanceService
+  readonly quotas: QuotaService
+  readonly outbox: OutboxService
+  readonly jobs: OutboxService
   private readonly now: () => number
   private readonly resolveTrustedContext?: AgentKernelOptions["resolveContext"]
 
@@ -80,14 +101,29 @@ export class AgentKernel {
     this.adapter = adapter
     this.now = options.now ?? (() => Date.now())
     this.resolveTrustedContext = options.resolveContext
-    this.events = new AgentEventPublisher()
+    this.observability = new ObservabilityService(config.observability)
+    this.audit = new AuditService(adapter, {now: this.now, enabled: config.governance.enabled})
+    this.outbox = new OutboxService(adapter, config.jobs, {now: this.now})
+    this.jobs = this.outbox
+    this.events = new AgentEventPublisher({outbox: config.jobs.enabled ? this.outbox : undefined})
     if (options.onEvent) this.events.onEvent(options.onEvent)
+    this.quotas = new QuotaService(config, {now: this.now, audit: this.audit})
+    this.governance = new GovernanceService(adapter, config.governance, {
+      audit: this.audit,
+      hooks: options.governanceHooks,
+      now: this.now,
+    })
     this.registry = new AgentRegistry(adapter, config)
     this.tools = new ToolRegistry(adapter, config)
     this.memory = new AgentMemory(adapter, config)
     this.approvals = new ApprovalService(adapter, config)
     this.identity = new IdentityService(adapter, config)
-    this.sandbox = new SandboxService(config)
+    this.sandbox = new SandboxService(config, {
+      adapter,
+      audit: this.audit,
+      now: this.now,
+      onKillSwitch: (record, action) => this.observability.gauge("agent.kill_switch.active", action === "activated" ? 1 : 0, {scope: record.scope ?? "agent"}),
+    })
     this.traces = new TraceService(adapter, config)
     this.evals = new EvalService(adapter, config, {
       run: (agent, runOptions) => this.runner.run(agent, runOptions),
@@ -108,6 +144,9 @@ export class AgentKernel {
       traces: this.traces,
       events: this.events,
       delegation: this.delegation,
+      observability: this.observability,
+      audit: this.audit,
+      quotas: this.quotas,
       model: options.model,
       now: this.now,
     })
@@ -139,6 +178,7 @@ export class AgentKernel {
   }
 
   validate(): this {
+    assertSinglePackage()
     if (this.config.capabilities.includes("foundation") && !this.adapter.capabilities.includes("foundation")) {
       throw new AgentError(AGENT_ERRORS.ADAPTER_INCOMPLETE, {
         capability: "foundation",
@@ -155,8 +195,76 @@ export class AgentKernel {
         })
       }
     }
+    this.validateAdapterOperations()
     validateCapabilityComposition(this.config)
     return this
+  }
+
+  /** Fail closed before the first query when an adapter is incomplete (FR-052). */
+  validateAdapterOperations(): void {
+    const missing: string[] = []
+    if (typeof this.adapter.transaction !== "function") missing.push("transaction")
+    for (const [entity, repo] of Object.entries(this.adapter as Record<string, any>)) {
+      if (!repo || typeof repo !== "object" || typeof repo.create !== "function") continue
+      for (const operation of ["findById", "findOne", "findMany", "count", "create", "update", "delete", "clear"]) {
+        if (typeof repo[operation] !== "function") missing.push(`${entity}.${operation}`)
+      }
+    }
+    if (typeof this.adapter.runs.compareAndSwap !== "function") missing.push("runs.compareAndSwap")
+    if (typeof this.adapter.runs.findOrCreate !== "function") missing.push("runs.findOrCreate")
+    if (missing.length > 0) {
+      throw new AgentError(AGENT_ERRORS.ADAPTER_INCOMPLETE, {
+        adapter: this.adapter.name,
+        missing,
+      })
+    }
+    const declared = this.adapter.operations
+    if (!declared) return
+    for (const [entity, operations] of Object.entries(declared.entities)) {
+      const repo = (this.adapter as any)[entity]
+      if (!repo) continue
+      for (const operation of operations) {
+        if (typeof repo[operation] !== "function") missing.push(`${entity}.${operation}`)
+      }
+    }
+    if (missing.length > 0) {
+      throw new AgentError(AGENT_ERRORS.ADAPTER_INCOMPLETE, {
+        adapter: this.adapter.name,
+        missing,
+      })
+    }
+  }
+
+  studio(): StudioResource[] {
+    return buildStudioResources(this.config)
+  }
+
+  manifest(): Record<string, unknown> {
+    return contractSnapshot()
+  }
+
+  readiness(evidence: ReadinessEvidence = {}, options: {key?: string | null; allowLocalEnvironment?: boolean} = {}): ReadinessReport {
+    return evaluateReadiness(evidence, this.config, {
+      key: options.key === undefined ? signingKeyFromEnv() : options.key,
+      allowLocalEnvironment: options.allowLocalEnvironment ?? false,
+    })
+  }
+
+  async alerts(): Promise<AlertRecord[]> {    const metrics = this.observability.snapshot().metrics
+    const sum = (name: string): number => metrics
+      .filter(metric => metric.name === name)
+      .reduce((total, metric) => total + metric.value, 0)
+    const started = sum("agent.runs.started")
+    const failed = sum("agent.runs.failed")
+    const cost = sum("agent.run.cost")
+    const expired = await this.adapter.approvals.count({status: "expired"} as any)
+    const active = (await this.sandbox.listActive()).length
+    return this.observability.alerts({
+      failureRate: started > 0 ? failed / started : 0,
+      cost,
+      expiredApprovals: expired,
+      activeKillSwitches: active,
+    })
   }
 
   async seed(): Promise<void> {
@@ -204,6 +312,56 @@ export class AgentKernel {
     } else {
       checks.push({name: "agents", status: "pass", message: `${total} agent(s), ${active} actif(s)`})
     }
+    const modelName = this.runner.model?.name ?? "unknown"
+    checks.push({name: "model-provider", status: modelName ? "pass" : "fail", message: modelName, remediation: "Configurer un AgentModel ou activer le modèle fake."})
+    checks.push({
+      name: "observability",
+      status: this.config.observability.enabled ? "pass" : "warn",
+      message: this.config.observability.enabled ? `activée (échantillonnage ${this.config.observability.sampleRate})` : "désactivée",
+      remediation: "Activer observability.enabled pour les métriques et spans W3C.",
+    })
+    const quota = this.quotas.snapshot()
+    checks.push({
+      name: "quotas",
+      status: quota.active >= quota.maxConcurrency ? "warn" : "pass",
+      message: `${quota.active}/${quota.maxConcurrency} run(s) concurrent(s)`,
+      remediation: "Réduire la charge ou relever sandbox.maxConcurrency explicitement.",
+    })
+    const activeSwitches = await this.sandbox.listActive()
+    checks.push({
+      name: "kill-switches",
+      status: activeSwitches.length > 0 ? "warn" : "pass",
+      message: `${activeSwitches.length} kill switch actif(s)`,
+      remediation: "Vérifier l'incident puis lever explicitement l'arrêt d'urgence.",
+    })
+    const holds = await this.governance.listHolds()
+    checks.push({
+      name: "legal-holds",
+      status: holds.some(hold => !hold.releasedAt) ? "warn" : "pass",
+      message: `${holds.filter(hold => !hold.releasedAt).length} legal hold actif(s)`,
+      remediation: "Les purges sont bloquées : vérifier la politique de rétention.",
+    })
+    const audit = await this.audit.verify()
+    checks.push({
+      name: "audit-chain",
+      status: audit.valid ? "pass" : "fail",
+      message: audit.valid ? `${audit.records} preuve(s), tête ${audit.head.slice(0, 12)}…` : `chaîne rompue à ${audit.brokenAt}`,
+      remediation: "Restaurer les écritures d'audit ou ouvrir un incident.",
+    })
+    const firing = (await this.alerts()).filter(alert => alert.status === "firing")
+    checks.push({
+      name: "alerts",
+      status: firing.length > 0 ? "warn" : "pass",
+      message: firing.length > 0 ? `${firing.length} alerte(s) active(s) : ${firing.map(alert => alert.name).join(", ")}` : "Aucune alerte active",
+      remediation: "Inspecter les seuils observability.alerts et les runs concernés.",
+    })
+    const packages = packageRoots()
+    checks.push({
+      name: "package-instance",
+      status: packages.length > 1 ? "fail" : "pass",
+      message: packages.length > 1 ? `${packages.length} copies physiques détectées` : "instance unique",
+      remediation: "Dédupliquer @raiton/agents dans le graphe de dépendances.",
+    })
     const status = checks.some(check => check.status === "fail")
       ? "unhealthy"
       : checks.some(check => check.status === "warn")
@@ -218,6 +376,19 @@ export class AgentKernel {
       migrations: {applied: 0, pending},
       agents: {total, active},
       checks,
+      diagnostics: {
+        model: modelName,
+        observability: this.config.observability.enabled ? "enabled" : "disabled",
+        quotas: {
+          active: {used: quota.active, limit: quota.maxConcurrency},
+          ...quota.rates,
+        },
+        killSwitches: activeSwitches.length,
+        legalHolds: holds.filter(hold => !hold.releasedAt).length,
+        audit: {valid: audit.valid, records: audit.records},
+        packages,
+        adapterOperations: this.adapter.operations ?? null,
+      },
     }
   }
 
@@ -346,14 +517,24 @@ export class AgentKernel {
     return this.mcpServer.callTool(name, args, context)
   }
 
-  async evaluate(agentOrName: AgentDefinition | string, scenarios: AgentScenario[] | unknown, options: {tenantId?: string | null; gate?: boolean} = {}): Promise<AgentEvalRun> {
+  async evaluate(
+    agentOrName: AgentDefinition | string,
+    scenarios: AgentScenario[] | unknown,
+    options: Partial<EvalRunOptions> & {tenantId?: string | null; gate?: boolean} = {},
+  ): Promise<AgentEvalRun> {
     const agent = typeof agentOrName === "string"
       ? await this.registry.get(agentOrName, undefined, options.tenantId ?? null)
       : agentOrName
     const parsed = Array.isArray(scenarios) ? scenarios : this.evals.parseScenarios(scenarios)
-    const result = await this.evals.run(agent, parsed, {tenantId: options.tenantId})
+    const dataset = this.evals.datasetInfo(scenarios, options.dataset)
+    const result = await this.evals.run(agent, parsed, {...options, dataset, tenantId: options.tenantId})
     if (options.gate ?? this.config.evals.gate) this.evals.assertGate(result)
     return result
+  }
+
+  async publishEvalBaseline(evaluation: AgentEvalRun, publishedBy?: string | null) {
+    const dataset = evaluation.dataset ?? this.evals.datasetInfo([])
+    return this.evals.publishBaseline(evaluation, dataset, publishedBy ?? null)
   }
 
   async listAgents(filter: Parameters<AgentRegistry["list"]>[0] = {}) {
@@ -380,7 +561,12 @@ export function createAgentKernel(
       && value.evals
       && value.handoff
       && value.delegation
-      && value.mcp?.client?.allowedTransports,
+      && value.mcp?.client?.allowedTransports
+      && value.quotas
+      && value.observability
+      && value.limits
+      && value.governance
+      && value.jobs,
     )
   const config = isResolved(input) ? input : resolveAgentsConfig(input)
   const adapter = options.adapter ?? new MemoryAgentsAdapter()

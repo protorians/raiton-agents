@@ -1,5 +1,6 @@
 import type {
   AgentDefinition,
+  AgentEvalBaseline,
   AgentEvalRun,
   AgentHandoff,
   AgentIdentity,
@@ -9,13 +10,19 @@ import type {
   AgentTrace,
   AgentVersion,
   AgentsAdapter,
+  AdapterOperationMatrix,
   ApprovalRequest,
+  AuditRecord,
   BaseRecord,
   CapabilityId,
   DelegationTokenRecord,
+  DsrRequestRecord,
+  DurableKillSwitchRecord,
+  LegalHoldRecord,
   McpServerRegistration,
   McpToolSnapshot,
   MemoryRecord,
+  OutboxRecord,
   Repository,
   RepositoryQuery,
   ToolDefinition,
@@ -310,6 +317,22 @@ export class SqlAgentsAdapter implements AgentsAdapter {
   readonly delegations: Repository<DelegationTokenRecord>
   readonly mcpServers: Repository<McpServerRegistration>
   readonly mcpTools: Repository<McpToolSnapshot>
+  readonly audits: Repository<AuditRecord>
+  readonly legalHolds: Repository<LegalHoldRecord>
+  readonly dsrRequests: Repository<DsrRequestRecord>
+  readonly evalBaselines: Repository<AgentEvalBaseline>
+  readonly outbox: Repository<OutboxRecord>
+  readonly killSwitches: Repository<DurableKillSwitchRecord>
+  readonly operations: AdapterOperationMatrix = {
+    entities: Object.fromEntries([
+      "agents", "versions", "runs", "steps", "tools", "invocations", "memories", "approvals",
+      "identities", "traces", "replays", "evals", "handoffs", "delegations", "mcpServers", "mcpTools",
+      "audits", "legalHolds", "dsrRequests", "evalBaselines", "outbox", "killSwitches",
+    ].map(entity => [entity, ["findById", "findOne", "findMany", "count", "create", "update", "compareAndSwap", "findOrCreate", "delete", "clear"]])),
+    uniqueConstraints: [["runs", "idempotencyKey"], ["versions", "agentId", "version"], ["outbox", "deduplicationKey"]],
+    isolation: "read-committed",
+    transactional: true,
+  }
 
   constructor(private readonly driver: SqlDriver, options: SqlAgentsAdapterOptions = {}) {
     const resolved = {
@@ -336,6 +359,12 @@ export class SqlAgentsAdapter implements AgentsAdapter {
     this.delegations = repo<DelegationTokenRecord>("DelegationToken")
     this.mcpServers = repo<McpServerRegistration>("McpServer")
     this.mcpTools = repo<McpToolSnapshot>("McpTool")
+    this.audits = repo<AuditRecord>("AuditRecord")
+    this.legalHolds = repo<LegalHoldRecord>("LegalHold")
+    this.dsrRequests = repo<DsrRequestRecord>("DsrRequest")
+    this.evalBaselines = repo<AgentEvalBaseline>("EvalBaseline")
+    this.outbox = repo<OutboxRecord>("Outbox")
+    this.killSwitches = repo<DurableKillSwitchRecord>("KillSwitch")
   }
 
   async transaction<T>(fn: (adapter: AgentsAdapter) => Promise<T>): Promise<T> {

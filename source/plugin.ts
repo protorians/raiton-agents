@@ -11,6 +11,8 @@ import {AgentKernel, AgentRuntime} from "./kernel.ts"
 import {CONTRACT_VERSION, loadProjectConfig, resolveAgentsConfig, validateCapabilityComposition} from "./config.ts"
 import {AGENT_EVENTS} from "./events.ts"
 import {AGENT_ERRORS, AgentError} from "./errors.ts"
+import {assertSinglePackage, getMount, mountOnce} from "./instance.ts"
+import {hashValue} from "./utils/redact.ts"
 
 let providedAdapter: AgentsAdapter | (() => AgentsAdapter) | null = null
 let lastKernel: AgentKernel | null = null
@@ -78,6 +80,7 @@ async function generatedAdapter(config: ReturnType<typeof resolveAgentsConfig>, 
 @Plugin({name: "raiton-agents"})
 export class AgentsPlugin {
   async setup(scope: PluginScope): Promise<void> {
+    assertSinglePackage()
     const project = RaitonConfig.toObject() as Record<string, any>
     const input = await moduleConfig(project)
     const config = resolveAgentsConfig(input)
@@ -85,29 +88,42 @@ export class AgentsPlugin {
 
     const configuredAdapter = await generatedAdapter(config, project)
     const adapter = configuredAdapter ?? getAgentsAdapter()
-    const kernel = new AgentKernel(config, adapter).validate()
+    const configKey = hashValue({config, adapter: adapter.name}).slice(0, 16)
+    const mountedKernel = getMount<AgentKernel>(`raiton-agents:kernel:${configKey}`)
+    if (mountedKernel && mountedKernel.adapter === adapter) {
+      lastKernel = mountedKernel
+      AgentRuntime.use(mountedKernel)
+      return
+    }
+    const mounted = mountOnce(`raiton-agents:kernel:${configKey}`, () => new AgentKernel(config, adapter).validate())
+    const kernel = mounted.value
     lastKernel = kernel
     AgentRuntime.use(kernel)
     await kernel.seed()
+    if (!mounted.created) return
 
-    scope.addHook("onStart", async () => {
-      await kernel.logEvent("AgentStarted", {
-        capabilities: config.capabilities,
-        adapter: kernel.adapter.name,
-        contractVersion: CONTRACT_VERSION,
-      }, {})
-    })
-
-    if (typeof (scope as any).use === "function") {
-      ;(scope as any).use(async ({context, next}: any) => {
-        context.state.agentsModule = {
-          name: "@raiton/agents",
+    const hooks = mountOnce(`raiton-agents:hooks:${configKey}`, () => {
+      scope.addHook("onStart", async () => {
+        await kernel.logEvent("AgentStarted", {
           capabilities: config.capabilities,
           adapter: kernel.adapter.name,
-        }
-        return next()
+          contractVersion: CONTRACT_VERSION,
+        }, {})
       })
-    }
+
+      if (typeof (scope as any).use === "function") {
+        ;(scope as any).use(async ({context, next}: any) => {
+          context.state.agentsModule = {
+            name: "@raiton/agents",
+            capabilities: config.capabilities,
+            adapter: kernel.adapter.name,
+          }
+          return next()
+        })
+      }
+      return true
+    })
+    if (!hooks.created) return
   }
 }
 

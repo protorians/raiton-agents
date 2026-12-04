@@ -1,0 +1,891 @@
+{
+  "module": "@raiton/agents",
+  "contractVersion": "2.0.0",
+  "configVersion": 1,
+  "capabilities": [
+    {
+      "id": "foundation",
+      "code": "001",
+      "requires": [],
+      "service": "AgentKernel"
+    },
+    {
+      "id": "definitions",
+      "code": "002",
+      "requires": [
+        "foundation"
+      ],
+      "service": "AgentRegistry"
+    },
+    {
+      "id": "tools",
+      "code": "003",
+      "requires": [
+        "definitions"
+      ],
+      "service": "ToolRegistry"
+    },
+    {
+      "id": "memory",
+      "code": "004",
+      "requires": [
+        "tools"
+      ],
+      "service": "AgentMemory"
+    },
+    {
+      "id": "planning",
+      "code": "005",
+      "requires": [
+        "tools"
+      ],
+      "service": "AgentRunner"
+    },
+    {
+      "id": "handoff",
+      "code": "006",
+      "requires": [
+        "planning"
+      ],
+      "service": "HandoffService"
+    },
+    {
+      "id": "identity",
+      "code": "007",
+      "requires": [
+        "definitions"
+      ],
+      "service": "IdentityService"
+    },
+    {
+      "id": "delegation",
+      "code": "008",
+      "requires": [
+        "identity"
+      ],
+      "service": "DelegationService"
+    },
+    {
+      "id": "human-in-the-loop",
+      "code": "009",
+      "requires": [
+        "planning"
+      ],
+      "service": "ApprovalService"
+    },
+    {
+      "id": "mcp-client",
+      "code": "010",
+      "requires": [
+        "tools"
+      ],
+      "service": "McpClientService"
+    },
+    {
+      "id": "mcp-server",
+      "code": "011",
+      "requires": [
+        "definitions"
+      ],
+      "service": "McpServerService"
+    },
+    {
+      "id": "sandbox",
+      "code": "012",
+      "requires": [
+        "identity"
+      ],
+      "service": "SandboxService"
+    },
+    {
+      "id": "traces",
+      "code": "013",
+      "requires": [
+        "planning"
+      ],
+      "service": "TraceService"
+    },
+    {
+      "id": "evals",
+      "code": "014",
+      "requires": [
+        "traces"
+      ],
+      "service": "EvalService"
+    }
+  ],
+  "contracts": [
+    {
+      "name": "agent.approvals",
+      "version": 1
+    },
+    {
+      "name": "agent.approve",
+      "version": 1
+    },
+    {
+      "name": "agent.audit.export",
+      "version": 1
+    },
+    {
+      "name": "agent.audit.verify",
+      "version": 1
+    },
+    {
+      "name": "agent.cancel",
+      "version": 1
+    },
+    {
+      "name": "agent.delegate",
+      "version": 1
+    },
+    {
+      "name": "agent.delegate.revoke",
+      "version": 1
+    },
+    {
+      "name": "agent.delegations",
+      "version": 1
+    },
+    {
+      "name": "agent.diagnostics",
+      "version": 1
+    },
+    {
+      "name": "agent.dsr.export",
+      "version": 1
+    },
+    {
+      "name": "agent.eval",
+      "version": 1
+    },
+    {
+      "name": "agent.handoff",
+      "version": 1
+    },
+    {
+      "name": "agent.handoffs",
+      "version": 1
+    },
+    {
+      "name": "agent.inspect",
+      "version": 1
+    },
+    {
+      "name": "agent.kill",
+      "version": 1
+    },
+    {
+      "name": "agent.list",
+      "version": 1
+    },
+    {
+      "name": "agent.mcp.call",
+      "version": 1
+    },
+    {
+      "name": "agent.mcp.discover",
+      "version": 1
+    },
+    {
+      "name": "agent.mcp.servers",
+      "version": 1
+    },
+    {
+      "name": "agent.mcp.trust",
+      "version": 1
+    },
+    {
+      "name": "agent.readiness",
+      "version": 1
+    },
+    {
+      "name": "agent.replay",
+      "version": 1
+    },
+    {
+      "name": "agent.retention.purge",
+      "version": 1
+    },
+    {
+      "name": "agent.revive",
+      "version": 1
+    },
+    {
+      "name": "agent.run",
+      "version": 1
+    },
+    {
+      "name": "agent.runs",
+      "version": 1
+    },
+    {
+      "name": "agent.trace",
+      "version": 1
+    }
+  ],
+  "events": [
+    {
+      "name": "agent.approval.decided",
+      "version": 1
+    },
+    {
+      "name": "agent.approval.requested",
+      "version": 1
+    },
+    {
+      "name": "agent.context.rejected",
+      "version": 1
+    },
+    {
+      "name": "agent.defined",
+      "version": 1
+    },
+    {
+      "name": "agent.delegation.issued",
+      "version": 1
+    },
+    {
+      "name": "agent.delegation.revoked",
+      "version": 1
+    },
+    {
+      "name": "agent.eval.completed",
+      "version": 1
+    },
+    {
+      "name": "agent.handoff.completed",
+      "version": 1
+    },
+    {
+      "name": "agent.handoff.failed",
+      "version": 1
+    },
+    {
+      "name": "agent.mcp.discovered",
+      "version": 1
+    },
+    {
+      "name": "agent.mcp.invoked",
+      "version": 1
+    },
+    {
+      "name": "agent.published",
+      "version": 1
+    },
+    {
+      "name": "agent.run.completed",
+      "version": 1
+    },
+    {
+      "name": "agent.run.failed",
+      "version": 1
+    },
+    {
+      "name": "agent.run.started",
+      "version": 1
+    },
+    {
+      "name": "agent.started",
+      "version": 1
+    },
+    {
+      "name": "agent.step.recorded",
+      "version": 1
+    },
+    {
+      "name": "agent.tool.invoked",
+      "version": 1
+    },
+    {
+      "name": "agent.trace.recorded",
+      "version": 1
+    }
+  ],
+  "errors": [
+    {
+      "code": "AGENT-1001_CONFIG_INVALID",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-1002_CAPABILITY_UNKNOWN",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-1003_CAPABILITY_DEPENDENCY_MISSING",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-1004_CAPABILITY_NOT_IMPLEMENTED",
+      "status": 501,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-1005_ADAPTER_INCOMPLETE",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-1006_MIGRATION_PENDING",
+      "status": 503,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-1007_DUPLICATE_PACKAGE",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-1008_CONFIG_VERSION_UNSUPPORTED",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-1009_SCOPE_ESCALATION_BLOCKED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-2001_AGENT_NOT_FOUND",
+      "status": 404,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-2002_AGENT_ALREADY_EXISTS",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-2003_AGENT_INVALID",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-2004_AGENT_VERSION_NOT_FOUND",
+      "status": 404,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-2005_AGENT_RETIRED",
+      "status": 410,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-2006_ARTIFACT_INVALID",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-3001_TOOL_NOT_FOUND",
+      "status": 404,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-3002_TOOL_NOT_ALLOWED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-3003_TOOL_SCOPE_MISSING",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-3004_TOOL_INPUT_INVALID",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-3005_TOOL_EXECUTION_FAILED",
+      "status": 500,
+      "retryable": true
+    },
+    {
+      "code": "AGENT-3006_TOOL_TIMEOUT",
+      "status": 504,
+      "retryable": true
+    },
+    {
+      "code": "AGENT-3007_TOOL_DENIED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-3008_SANDBOX_LIMIT",
+      "status": 429,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4001_RUN_NOT_FOUND",
+      "status": 404,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4002_RUN_INVALID_STATE",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4003_LOOP_LIMIT_EXCEEDED",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4004_BUDGET_EXCEEDED",
+      "status": 402,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4005_RUN_TIMEOUT",
+      "status": 504,
+      "retryable": true
+    },
+    {
+      "code": "AGENT-4006_MODEL_INVALID_RESPONSE",
+      "status": 502,
+      "retryable": true
+    },
+    {
+      "code": "AGENT-4007_MODEL_UNAVAILABLE",
+      "status": 503,
+      "retryable": true
+    },
+    {
+      "code": "AGENT-4008_IDEMPOTENCY_CONFLICT",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4009_HANDOFF_INVALID",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4010_RUN_CANCELLED",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4011_BUDGET_RESERVATION_FAILED",
+      "status": 402,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4012_RUN_LEASE_LOST",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4013_RUN_NOT_RESUMABLE",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4014_APPROVAL_BINDING_MISMATCH",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4015_SELF_APPROVAL_DENIED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4016_TOOL_VERSION_DRIFT",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4017_TOOL_OUTPUT_INVALID",
+      "status": 502,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4018_CONTEXT_LIMIT_EXCEEDED",
+      "status": 413,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4019_PROMPT_INJECTION_BLOCKED",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4020_RATE_LIMITED",
+      "status": 429,
+      "retryable": true
+    },
+    {
+      "code": "AGENT-4021_HANDOFF_DEPTH_EXCEEDED",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4022_HANDOFF_CYCLE_DETECTED",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4023_DELEGATION_TOKEN_INVALID",
+      "status": 401,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4024_DELEGATION_TOKEN_EXPIRED",
+      "status": 401,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4025_DELEGATION_AUDIENCE_MISMATCH",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4026_DELEGATION_REPLAY",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4027_MCP_SERVER_NOT_TRUSTED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4028_MCP_TOOL_NOT_ALLOWED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4029_MCP_SCHEMA_DRIFT",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-4030_MCP_QUOTA_EXCEEDED",
+      "status": 429,
+      "retryable": true
+    },
+    {
+      "code": "AGENT-4031_MCP_TRANSPORT_DENIED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5001_IDENTITY_REQUIRED",
+      "status": 401,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5002_IDENTITY_REVOKED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5003_APPROVAL_NOT_FOUND",
+      "status": 404,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5004_APPROVAL_EXPIRED",
+      "status": 410,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5005_APPROVAL_ALREADY_DECIDED",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5006_APPROVAL_DENIED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5007_TRACE_NOT_FOUND",
+      "status": 404,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5008_REPLAY_MISMATCH",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5009_TRACE_HASH_MISMATCH",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-5010_AUDIT_CHAIN_BROKEN",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-6001_MEMORY_DISABLED",
+      "status": 409,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-6002_MEMORY_RECORD_NOT_FOUND",
+      "status": 404,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-7001_EVAL_DATASET_INVALID",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-7002_EVAL_GATE_FAILED",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-7003_EVAL_BASELINE_MISSING",
+      "status": 422,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-9001_SECRET_LEAK_BLOCKED",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-9002_PII_REDACTION_FAILED",
+      "status": 500,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-9003_EGRESS_DENIED",
+      "status": 403,
+      "retryable": false
+    },
+    {
+      "code": "AGENT-9999_INTERNAL_ERROR",
+      "status": 500,
+      "retryable": true
+    }
+  ],
+  "studio": [
+    {
+      "name": "agents",
+      "capability": "definitions",
+      "actions": [
+        {
+          "name": "list",
+          "operation": "agent.list"
+        },
+        {
+          "name": "run",
+          "operation": "agent.run"
+        }
+      ]
+    },
+    {
+      "name": "runs",
+      "capability": "planning",
+      "actions": [
+        {
+          "name": "cancel",
+          "operation": "agent.cancel"
+        },
+        {
+          "name": "inspect",
+          "operation": "agent.inspect"
+        },
+        {
+          "name": "list",
+          "operation": "agent.runs"
+        },
+        {
+          "name": "replay",
+          "operation": "agent.replay"
+        },
+        {
+          "name": "trace",
+          "operation": "agent.trace"
+        }
+      ]
+    },
+    {
+      "name": "approvals",
+      "capability": "human-in-the-loop",
+      "actions": [
+        {
+          "name": "approve",
+          "operation": "agent.approve"
+        },
+        {
+          "name": "deny",
+          "operation": "agent.approve"
+        },
+        {
+          "name": "list",
+          "operation": "agent.approvals"
+        }
+      ]
+    },
+    {
+      "name": "traces",
+      "capability": "traces",
+      "actions": [
+        {
+          "name": "verify",
+          "operation": "agent.trace"
+        }
+      ]
+    },
+    {
+      "name": "evaluations",
+      "capability": "evals",
+      "actions": [
+        {
+          "name": "evaluate",
+          "operation": "agent.eval"
+        }
+      ]
+    },
+    {
+      "name": "kill-switches",
+      "capability": "sandbox",
+      "actions": [
+        {
+          "name": "kill",
+          "operation": "agent.kill"
+        },
+        {
+          "name": "list",
+          "operation": "agent.diagnostics"
+        },
+        {
+          "name": "revive",
+          "operation": "agent.revive"
+        }
+      ]
+    },
+    {
+      "name": "quotas",
+      "capability": "sandbox",
+      "actions": [
+        {
+          "name": "inspect",
+          "operation": "agent.diagnostics"
+        }
+      ]
+    },
+    {
+      "name": "audit",
+      "capability": "governance",
+      "actions": [
+        {
+          "name": "verify",
+          "operation": "agent.audit.verify"
+        }
+      ]
+    },
+    {
+      "name": "governance",
+      "capability": "governance",
+      "actions": [
+        {
+          "name": "dsr",
+          "operation": "agent.dsr.export"
+        },
+        {
+          "name": "purge",
+          "operation": "agent.retention.purge"
+        }
+      ]
+    }
+  ],
+  "routes": [
+    "GET /agents/health",
+    "GET /agents/diagnostics",
+    "GET /agents/capabilities",
+    "GET /agents/definitions",
+    "GET /agents/runs",
+    "GET /agents/runs/:id",
+    "POST /agents/run",
+    "GET /agents/approvals",
+    "POST /agents/approvals/:id/decide",
+    "POST /agents/runs/:id/cancel",
+    "POST /agents/replay",
+    "POST /agents/handoff",
+    "GET /agents/handoffs",
+    "GET /agents/delegations",
+    "POST /agents/delegations",
+    "POST /agents/delegations/revoke",
+    "GET /agents/mcp/servers",
+    "POST /agents/mcp/servers",
+    "POST /agents/mcp/discover",
+    "POST /agents/mcp/call",
+    "POST /agents/kill",
+    "POST /agents/revive",
+    "GET /agents/audit",
+    "GET /agents/retention",
+    "POST /agents/retention/purge",
+    "POST /agents/dsr",
+    "GET /agents/studio",
+    "GET /agents/outbox",
+    "POST /agents/readiness",
+    "POST /agents/eval"
+  ],
+  "commands": [
+    "agent init",
+    "agent doctor",
+    "agent diagnostics",
+    "agent capabilities",
+    "agent list",
+    "agent new",
+    "agent run",
+    "agent inspect",
+    "agent eval",
+    "agent replay",
+    "agent handoff",
+    "agent delegate",
+    "agent revoke-delegation",
+    "agent generate",
+    "agent kill",
+    "agent revive",
+    "agent audit",
+    "agent retention",
+    "agent dsr",
+    "agent decide",
+    "agent attest",
+    "agent readiness",
+    "agent studio",
+    "agent outbox",
+    "agent mcp trust",
+    "agent mcp discover",
+    "agent mcp call",
+    "agent mcp list",
+    "agent serve"
+  ],
+  "graphql": {
+    "queries": [
+      "agents",
+      "runs",
+      "inspectRun",
+      "approvals",
+      "trace",
+      "evaluations",
+      "diagnostics",
+      "auditTrail",
+      "retention",
+      "readiness"
+    ],
+    "mutations": [
+      "runAgent",
+      "approveAgent",
+      "cancelRun",
+      "replayRun",
+      "evaluateAgent",
+      "activateKillSwitch",
+      "releaseKillSwitch",
+      "dsrExport"
+    ]
+  }
+}

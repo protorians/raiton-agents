@@ -6,6 +6,7 @@ export const RunBody = t.object({
   input: t.optional(t.any()),
   budget: t.optional(t.any()),
   delegationToken: t.optional(t.string()),
+  traceparent: t.optional(t.string()),
 })
 
 export const ApproveBody = t.object({
@@ -20,6 +21,9 @@ export const EvalBody = t.object({
   agent: t.string(),
   scenarios: t.any(),
   gate: t.optional(t.boolean()),
+  baselineId: t.optional(t.string()),
+  requireBaseline: t.optional(t.boolean()),
+  publishBaseline: t.optional(t.boolean()),
 })
 
 export const ReplayBody = t.object({runId: t.string(), mode: t.optional(t.string())})
@@ -66,5 +70,10 @@ export const McpDiscoverBody = t.object({
 })
 
 export const McpCallBody = t.object({name: t.string(), args: t.optional(t.any())})
+
+export const KillBody = t.object({target: t.string(), reason: t.string()})
+export const ReviveBody = t.object({target: t.string()})
+export const DsrBody = t.object({principalId: t.string(), kind: t.optional(t.string())})
+export const ReadinessBody = t.object({evidence: t.optional(t.any())})
 
 export const View = t.any()

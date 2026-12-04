@@ -142,9 +142,18 @@ export class TraceService {
     if (retention <= 0) return 0
     const cutoff = now - retention * 86_400_000
     const traces = await this.adapter.traces.findMany()
+    const holds = this.adapter.legalHolds
+      ? (await this.adapter.legalHolds.findMany()).filter(hold => !hold.releasedAt)
+      : []
+    const held = (trace: AgentTrace): boolean => holds.some(hold => {
+      if (hold.scope === "all") return true
+      if (hold.tenantId != null && trace.tenantId != null && hold.tenantId !== trace.tenantId) return false
+      return true
+    })
     let removed = 0
     for (const trace of traces) {
       if (Date.parse(trace.createdAt) < cutoff) {
+        if (held(trace)) continue
         await this.adapter.traces.delete(trace.id)
         removed += 1
       }

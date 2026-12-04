@@ -7,16 +7,22 @@ import {idempotencyKey, requestContext, run} from "../http/helpers.ts"
 import {agentsHealth} from "../plugin.ts"
 import {AGENT_ERRORS, AgentError} from "../errors.ts"
 import {CONTRACT_VERSION} from "../config.ts"
+import {evaluateReadiness, type ReadinessEvidence} from "../readiness.ts"
+import {signingKeyFromEnv} from "../attestation.ts"
 import {
   ApproveBody,
   CancelBody,
   DelegateBody,
+  DsrBody,
   EvalBody,
   HandoffBody,
+  KillBody,
   McpCallBody,
   McpDiscoverBody,
   McpTrustBody,
+  ReadinessBody,
   ReplayBody,
+  ReviveBody,
   RevokeDelegationBody,
   RunBody,
   View,
@@ -94,6 +100,7 @@ export class AgentsController {
         input: body.input,
         budget: body.budget,
         delegationToken: body.delegationToken,
+        traceparent: body.traceparent,
         ...context,
         idempotencyKey: idempotencyKey(req),
       })
@@ -260,6 +267,98 @@ export class AgentsController {
     return run(async () => agents().mcpCall(body.name, body.args ?? {}, requestContext(req)))
   }
 
+  @Get("/diagnostics")
+  @Authenticate("jwt")
+  @Output(View)
+  diagnostics() {
+    return run(async () => agents().health())
+  }
+
+  @Post("/kill")
+  @Authenticate("jwt")
+  @Input(KillBody)
+  @Output(View)
+  kill(@Body() body: any, @Req() req: any) {
+    return run(async () => agents().sandbox.kill(body.target, body.reason, {
+      tenantId: requestContext(req).tenantId,
+      activatedBy: requestContext(req).actorId ?? requestContext(req).principalId ?? null,
+    }))
+  }
+
+  @Post("/revive")
+  @Authenticate("jwt")
+  @Input(ReviveBody)
+  @Output(View)
+  revive(@Body() body: any, @Req() req: any) {
+    return run(async () => agents().sandbox.revive(body.target, {
+      actorId: requestContext(req).actorId ?? requestContext(req).principalId ?? null,
+    }))
+  }
+
+  @Get("/audit")
+  @Authenticate("jwt")
+  @Output(View)
+  audit(@Query("export") exportAudit?: string) {
+    return run(async () => exportAudit === "true" ? agents().audit.export() : agents().audit.verify())
+  }
+
+  @Get("/retention")
+  @Authenticate("jwt")
+  @Output(View)
+  retention() {
+    return run(async () => agents().governance.retentionMatrix())
+  }
+
+  @Post("/retention/purge")
+  @Authenticate("jwt")
+  @Output(View)
+  purge(@CurrentUser() principal: AuthPrincipal) {
+    return run(async () => {
+      if (!principal?.id) throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {operation: "retention.purge"})
+      return agents().governance.purge()
+    })
+  }
+
+  @Post("/dsr")
+  @Authenticate("jwt")
+  @Input(DsrBody)
+  @Output(View)
+  dsr(@Body() body: any, @CurrentUser() principal: AuthPrincipal) {
+    return run(async () => {
+      if (!principal?.id) throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {operation: "dsr"})
+      const options = {principalId: body.principalId, requestedBy: principal.id, tenantId: (principal as any)?.attributes?.tenantId ?? null}
+      if (body.kind === "delete") return agents().governance.deleteSubject(options)
+      if (body.kind === "anonymize") return agents().governance.anonymizeSubject(options)
+      return agents().governance.exportSubject(options)
+    })
+  }
+
+  @Get("/studio")
+  @Authenticate("jwt")
+  @Output(View)
+  studio() {
+    return run(async () => agents().studio())
+  }
+
+  @Get("/outbox")
+  @Authenticate("jwt")
+  @Output(View)
+  outbox() {
+    return run(async () => agents().outbox.stats())
+  }
+
+  @Post("/readiness")
+  @Authenticate("jwt")
+  @Input(ReadinessBody)
+  @Output(View)
+  readiness(@Body() body: any) {
+    return run(async () => evaluateReadiness(
+      (body.evidence ?? {}) as ReadinessEvidence,
+      agents().config,
+      {key: signingKeyFromEnv()},
+    ))
+  }
+
   @Post("/eval")
   @Authenticate("jwt")
   @Input(EvalBody)
@@ -267,7 +366,14 @@ export class AgentsController {
   evaluate(@Body() body: any, @Req() req: any) {
     return run(async () => {
       const context = requestContext(req)
-      return agents().evaluate(body.agent, body.scenarios, {tenantId: context.tenantId, gate: body.gate})
+      return agents().evaluate(body.agent, body.scenarios, {
+        tenantId: context.tenantId,
+        gate: body.gate,
+        baselineId: body.baselineId,
+        requireBaseline: body.requireBaseline,
+        publishBaseline: body.publishBaseline,
+        publishedBy: context.actorId ?? context.principalId ?? null,
+      })
     })
   }
 }

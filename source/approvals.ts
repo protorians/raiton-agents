@@ -2,11 +2,13 @@ import type {
   AgentsAdapter,
   AgentsConfig,
   ApprovalDecision,
+  ApprovalDecisionEntry,
   ApprovalRequest,
   JsonObject,
 } from "./types.ts"
 import {AGENT_ERRORS, AgentError} from "./errors.ts"
 import {hashValue} from "./utils/redact.ts"
+import {truncateText} from "./bounds.ts"
 
 export interface ApprovalInput {
   runId: string
@@ -21,6 +23,7 @@ export interface ApprovalInput {
   requestedBy?: string | null
   tenantId?: string | null
   ttlSeconds?: number
+  quorum?: number
 }
 
 export class ApprovalService {
@@ -35,6 +38,7 @@ export class ApprovalService {
     }
     const now = Date.now()
     const ttl = Math.max(1, input.ttlSeconds ?? this.config.approval.ttlSeconds)
+    const quorum = Math.max(1, input.quorum ?? this.config.approval.quorum)
     return this.adapter.approvals.create({
       runId: input.runId,
       agentId: input.agentId,
@@ -54,6 +58,8 @@ export class ApprovalService {
       decidedAt: null,
       reason: null,
       tenantId: input.tenantId ?? null,
+      quorum,
+      decisions: [],
     } as any)
   }
 
@@ -116,12 +122,48 @@ export class ApprovalService {
     ) {
       throw new AgentError(AGENT_ERRORS.APPROVAL_BINDING_MISMATCH, {approvalId: id, field: "argsHash"})
     }
+    const reason = input.reason === undefined || input.reason === null
+      ? null
+      : truncateText(input.reason, "approvalReason", this.config.limits).text
+    const quorum = Math.max(1, approval.quorum ?? this.config.approval.quorum)
+    const decisions: ApprovalDecisionEntry[] = [...(approval.decisions ?? [])]
+    const decidedBy = input.decidedBy
+    if (!decidedBy && quorum > 1) {
+      throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "decidedBy", operation: "approval.decide"})
+    }
+    if (decidedBy) {
+      const previous = decisions.find(entry => entry.decidedBy === decidedBy)
+      if (previous) {
+        if (previous.decision === input.decision) return approval
+        throw new AgentError(AGENT_ERRORS.APPROVAL_ALREADY_DECIDED, {
+          approvalId: id,
+          status: previous.decision,
+        })
+      }
+      decisions.push({
+        decidedBy,
+        decision: input.decision,
+        decidedAt: new Date().toISOString(),
+        reason,
+      })
+    }
+    const approvals = decisions.filter(entry => entry.decision === "approved").length
+    const denied = decisions.some(entry => entry.decision === "denied")
+    const status: ApprovalRequest["status"] = !decidedBy && quorum === 1
+      ? input.decision
+      : denied
+        ? "denied"
+        : approvals >= quorum
+          ? "approved"
+          : "pending"
     const updated = await this.adapter.approvals.update(id, {
-      status: input.decision,
-      decidedBy: input.decidedBy ?? null,
-      decidedAt: new Date().toISOString(),
-      reason: input.reason ?? null,
-    })
+      status,
+      decidedBy: decidedBy ?? approval.decidedBy ?? null,
+      decidedAt: status === "pending" ? null : new Date().toISOString(),
+      reason: status === "pending" ? approval.reason ?? null : reason,
+      quorum,
+      decisions,
+    } as Partial<ApprovalRequest>)
     if (!updated) throw new AgentError(AGENT_ERRORS.APPROVAL_NOT_FOUND, {approvalId: id})
     return updated
   }

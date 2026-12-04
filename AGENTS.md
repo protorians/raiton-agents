@@ -22,7 +22,12 @@ no durable workflow engine.
 | `source/mcp-client.ts`, `mcp-server.ts` | Trusted MCP client and scoped agent-as-MCP server. |
 | `source/replay.ts` | Deterministic replay plan built from recorded traces. |
 | `source/memory.ts`, `identity.ts`, `approvals.ts` | Memory, identity/sandbox and approvals. |
-| `source/traces.ts`, `evals.ts` | Redacted traces and evaluation gates. |
+| `source/traces.ts`, `evals.ts` | Redacted traces, evaluation gates and versioned baselines. |
+| `source/observability.ts`, `audit.ts` | Metrics/spans/W3C context and hash-chained audit proofs. |
+| `source/governance.ts`, `quotas.ts`, `jobs.ts` | Retention/DSR/legal hold, quotas/backpressure and outbox/DLQ. |
+| `source/studio.ts`, `graphql/` | Generated Studio resources and GraphQL resolvers. |
+| `source/bounds.ts`, `manifest.ts`, `instance.ts` | Size caps/truncation proof, contract snapshots and duplicate-package guard. |
+| `source/attestation.ts`, `readiness.ts` | Signed external attestations and release-readiness gate (D1–D15, NFR, legal, security). |
 | `source/decorators.ts` | `@Agent`, `@Tool`, `@Memory` and harvest. |
 | `source/cqrs/`, `controllers/`, `http/` | Surfaces; one handler per action. |
 | `source/cli/`, `commands/` | CLI golden path and administration. |

@@ -3,8 +3,9 @@
 @raiton/agents is an agent-native runtime for Raiton. It turns `*.agent.ts`
 artifacts into versioned agents with bounded planning, schema-validated tools,
 memory, multi-agent handoff, on-behalf-of delegation, identity, human approvals,
-MCP client/server, sandbox limits, redacted traces, strict/live replay and
-evaluations.
+MCP client/server, sandbox limits, redacted traces, strict/live replay,
+evaluations, observability, hash-chained audit, retention/DSR, quotas, durable
+kill switches and an idempotent outbox.
 
 ## Golden path (offline)
 
@@ -71,13 +72,29 @@ build a second kernel inside a handler.
 18. Approval decisions bind tool version, schema hash, argument hash and tenant, and are idempotent.
 19. Traces are append-only revisions with content hashes; rewrites raise `AGENT-5009_TRACE_HASH_MISMATCH`.
 20. Tool, memory and MCP outputs are untrusted data, never system instructions.
+21. Runs propagate W3C trace context; metric labels never contain tenant, principal or arguments.
+22. Audit records form a SHA-256 chain; `verify()` and `export()` prove integrity offline.
+23. Legal hold always wins over retention; purge and DSR produce a hash proof.
+24. `sandbox.maxConcurrency` and per-tenant/agent/tool quotas are applied with explicit backpressure.
+25. Truncation is explicit and hashed (`truncated`, `originalLength`, `contentHash`, `limitCategory`).
+26. Evaluation baselines are versioned; a regression blocks the gate with stale scenarios.
+27. Lifecycle events use an idempotent outbox with retry and dead-letter.
+28. Duplicate packages and incomplete adapters fail closed.
+29. Approval quorum is configurable; a denial is immediate and one approver counts once.
+30. D1–D15, threat model, legal retention, DSR owner, quorum and reference NFR are signed attestations.
+31. `agent readiness` blocks until every external validation is signed and the NFR targets pass.
 
 ## Commands
 
 ```bash
-bun test tests          # 73 tests
+bun test tests          # 103 tests
 bun run typecheck       # tsc --noEmit
 bun source/bin/index.ts agent capabilities --json
+bun source/bin/index.ts agent diagnostics --json
+bun source/bin/index.ts agent audit --export --json
+bun source/bin/index.ts agent retention --json
+bun source/bin/index.ts agent studio --json
+bun source/bin/index.ts agent readiness --json
 bun source/bin/index.ts agent replay <runId> --mode strict --json
 bun source/bin/index.ts agent handoff <runId> researcher --json
 bun source/bin/index.ts agent delegate alice --scopes tools:read --json

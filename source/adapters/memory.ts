@@ -1,5 +1,6 @@
 import type {
   AgentDefinition,
+  AgentEvalBaseline,
   AgentEvalRun,
   AgentHandoff,
   AgentIdentity,
@@ -9,13 +10,19 @@ import type {
   AgentTrace,
   AgentVersion,
   AgentsAdapter,
+  AdapterOperationMatrix,
   ApprovalRequest,
+  AuditRecord,
   BaseRecord,
   CapabilityId,
   DelegationTokenRecord,
+  DsrRequestRecord,
+  DurableKillSwitchRecord,
+  LegalHoldRecord,
   McpServerRegistration,
   McpToolSnapshot,
   MemoryRecord,
+  OutboxRecord,
   Repository,
   RepositoryQuery,
   ToolDefinition,
@@ -173,6 +180,22 @@ export class MemoryAgentsAdapter implements AgentsAdapter {
   readonly delegations = new MemoryRepository<DelegationTokenRecord>()
   readonly mcpServers = new MemoryRepository<McpServerRegistration>()
   readonly mcpTools = new MemoryRepository<McpToolSnapshot>()
+  readonly audits = new MemoryRepository<AuditRecord>()
+  readonly legalHolds = new MemoryRepository<LegalHoldRecord>()
+  readonly dsrRequests = new MemoryRepository<DsrRequestRecord>()
+  readonly evalBaselines = new MemoryRepository<AgentEvalBaseline>()
+  readonly outbox = new MemoryRepository<OutboxRecord>()
+  readonly killSwitches = new MemoryRepository<DurableKillSwitchRecord>()
+  readonly operations: AdapterOperationMatrix = {
+    entities: Object.fromEntries([
+      "agents", "versions", "runs", "steps", "tools", "invocations", "memories", "approvals",
+      "identities", "traces", "replays", "evals", "handoffs", "delegations", "mcpServers", "mcpTools",
+      "audits", "legalHolds", "dsrRequests", "evalBaselines", "outbox", "killSwitches",
+    ].map(entity => [entity, ["findById", "findOne", "findMany", "count", "create", "update", "compareAndSwap", "findOrCreate", "delete", "clear"]])),
+    uniqueConstraints: [["runs", "idempotencyKey"], ["versions", "agentId", "version"], ["outbox", "deduplicationKey"]],
+    isolation: "process",
+    transactional: true,
+  }
 
   async transaction<T>(fn: (adapter: AgentsAdapter) => Promise<T>): Promise<T> {
     if (typeof structuredClone !== "function") return fn(this)
@@ -193,6 +216,12 @@ export class MemoryAgentsAdapter implements AgentsAdapter {
       delegations: this.delegations.snapshot(),
       mcpServers: this.mcpServers.snapshot(),
       mcpTools: this.mcpTools.snapshot(),
+      audits: this.audits.snapshot(),
+      legalHolds: this.legalHolds.snapshot(),
+      dsrRequests: this.dsrRequests.snapshot(),
+      evalBaselines: this.evalBaselines.snapshot(),
+      outbox: this.outbox.snapshot(),
+      killSwitches: this.killSwitches.snapshot(),
     }
     try {
       return await fn(this)
@@ -213,6 +242,12 @@ export class MemoryAgentsAdapter implements AgentsAdapter {
       this.delegations.restore(snapshot.delegations)
       this.mcpServers.restore(snapshot.mcpServers)
       this.mcpTools.restore(snapshot.mcpTools)
+      this.audits.restore(snapshot.audits)
+      this.legalHolds.restore(snapshot.legalHolds)
+      this.dsrRequests.restore(snapshot.dsrRequests)
+      this.evalBaselines.restore(snapshot.evalBaselines)
+      this.outbox.restore(snapshot.outbox)
+      this.killSwitches.restore(snapshot.killSwitches)
       throw error
     }
   }

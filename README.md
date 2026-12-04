@@ -26,7 +26,7 @@ bunx raiton agent eval assistant --dataset ./agents/evals/demo.json
 
 ## Capabilities
 
-| Capability | Status in `0.3.0` | Description |
+| Capability | Status in `0.4.0` | Description |
 |---|---|---|
 | `foundation` | ✅ | Kernel, validated configuration, memory adapter, plugin, health and migrations. |
 | `definitions` | ✅ | `*.agent.ts` artifacts, `@Agent`/`@Tool`/`@Memory`, immutable versions and harvester. |
@@ -194,10 +194,11 @@ be identical. The original run is never modified.
 
 ## Surfaces
 
-- **REST**: `/agents/health`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`, `/agents/handoff`, `/agents/handoffs`, `/agents/delegations`, `/agents/mcp/servers`, `/agents/mcp/discover`, `/agents/mcp/call`.
-- **CQRS**: `agent.run`, `agent.approve`, `agent.cancel`, `agent.replay`, `agent.eval`, `agent.inspect`, `agent.trace`, `agent.list`, `agent.runs`, `agent.approvals`, `agent.handoff`, `agent.delegate`, `agent.delegate.revoke`, `agent.mcp.trust`, `agent.mcp.discover`, `agent.mcp.call`, `agent.mcp.servers`.
-- **CLI**: `raiton agent init|doctor|capabilities|list|new|run|inspect|eval|replay|handoff|delegate|revoke-delegation|generate|mcp trust|mcp discover|mcp call|mcp list|serve`.
-- **Studio**: resources are generated from the same contracts (planned with the Studio module).
+- **REST**: `/agents/health`, `/agents/diagnostics`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`, `/agents/handoff`, `/agents/handoffs`, `/agents/delegations`, `/agents/mcp/servers`, `/agents/mcp/discover`, `/agents/mcp/call`, `/agents/kill`, `/agents/revive`, `/agents/audit`, `/agents/retention`, `/agents/dsr`, `/agents/studio`, `/agents/outbox`, `/agents/readiness`.
+- **CQRS**: `agent.run`, `agent.approve`, `agent.cancel`, `agent.replay`, `agent.eval`, `agent.inspect`, `agent.trace`, `agent.list`, `agent.runs`, `agent.approvals`, `agent.handoff`, `agent.delegate`, `agent.delegate.revoke`, `agent.mcp.trust`, `agent.mcp.discover`, `agent.mcp.call`, `agent.mcp.servers`, `agent.diagnostics`, `agent.kill`, `agent.revive`, `agent.audit.verify`, `agent.audit.export`, `agent.retention.purge`, `agent.dsr.export`, `agent.readiness`.
+- **GraphQL**: queries `agents`, `runs`, `inspectRun`, `approvals`, `trace`, `evaluations`, `diagnostics`, `auditTrail`, `retention`; mutations `runAgent`, `approveAgent`, `cancelRun`, `replayRun`, `evaluateAgent`, `activateKillSwitch`, `releaseKillSwitch`, `dsrExport`.
+- **CLI**: `raiton agent init|doctor|diagnostics|capabilities|list|new|run|inspect|eval|replay|handoff|delegate|revoke-delegation|generate|kill|revive|audit|retention|dsr|decide|attest|readiness|studio|outbox|mcp trust|mcp discover|mcp call|mcp list|serve`.
+- **Studio**: `kernel.studio()` generates list/detail/action resources from the same contracts (WCAG 2.2 AA, localizable labels).
 - **MCP server**: `agent.run`, `agent.inspect`, `agent.list`, `agent.approve`, `agent.cancel`, `agent.replay`, with `agents:*` scopes and rate limiting.
 
 ## Repository map
@@ -214,7 +215,11 @@ be identical. The original run is never modified.
 | `source/handoff.ts`, `delegation.ts` | Bounded multi-agent handoff and on-behalf-of tokens. |
 | `source/mcp-client.ts`, `mcp-server.ts` | Trusted MCP client and scoped agent-as-MCP server. |
 | `source/replay.ts` | Deterministic replay plan from recorded traces. |
-| `source/traces.ts`, `evals.ts` | Redacted traces and evaluation gate. |
+| `source/traces.ts`, `evals.ts` | Redacted traces, evaluation gate, versioned baselines and stable reports. |
+| `source/observability.ts`, `audit.ts` | Metrics/spans/W3C context and hash-chained audit proofs. |
+| `source/governance.ts`, `quotas.ts`, `jobs.ts` | Retention/DSR/legal hold, quotas/backpressure and outbox/DLQ. |
+| `source/studio.ts`, `graphql/` | Generated Studio resources and GraphQL resolvers sharing the kernel. |
+| `source/bounds.ts`, `manifest.ts`, `instance.ts` | Size caps/truncation proof, contract snapshot and duplicate-package guard. |
 | `source/decorators.ts` | `@Agent`, `@Tool`, `@Memory` and artifact harvesting. |
 | `source/cqrs/`, `controllers/`, `http/` | One handler per action, shared by every surface. |
 | `source/cli/`, `commands/` | Golden path and administration. |
@@ -237,6 +242,11 @@ be identical. The original run is never modified.
 11. A run has a single writer through a CAS lease; a lost lease fails explicitly.
 12. Traces are append-only revisions with a content hash; a rewrite is detected.
 13. Untrusted tool, memory and MCP outputs are data, never system instructions.
+14. Audit proofs form a SHA-256 chain; export and verification are available offline.
+15. Legal hold always wins over retention; a purge or DSR produces a proof.
+16. Quotas and `sandbox.maxConcurrency` are applied before execution, with explicit backpressure.
+17. Truncation is never silent: size caps are configured and hashed in the step.
+18. A duplicate physical package or an incomplete adapter fails closed.
 
 ## Trusted context (CQRS)
 
@@ -273,12 +283,63 @@ identity and the definition ceiling. A client field is never additive.
 - Traces are append-only: each record is a new `version` with `previousTraceId`
   and `contentHash`; tampering raises `AGENT-5009_TRACE_HASH_MISMATCH`.
 
+## Governance and operations
+
+See [Operations](./docs/operations.md) for the full reference.
+
+- **Observability** (`observability.*`): counters, histograms and gauges for
+  runs, latency, tokens, cost, tool calls, approvals, budget exhaustion and
+  kill switches; W3C Trace Context (`traceparent`) is propagated on every run.
+  Labels never contain tenant, principal, prompt or arguments. Sampling is
+  configurable; disabled observability allocates no metric or log structure.
+- **Audit chain** (`kernel.audit`): append-only records linked by SHA-256
+  `previousHash`/`hash`; `verify()`, `export()` and `verifyExport()` detect any
+  rewrite with `AGENT-5010_AUDIT_CHAIN_BROKEN`.
+- **Retention, legal hold and DSR** (`kernel.governance`): per-entity retention
+  matrix and classification, proven cascade purge, legal hold precedence,
+  subject export/anonymize/delete, and `@raiton/vault`/`@raiton/compliance`
+  hooks. Purges and DSR requests produce a hash proof and an audit record.
+- **Quotas and backpressure** (`quotas.*`): per-tenant, per-agent and per-tool
+  rates plus global, tenant and agent concurrency. `sandbox.maxConcurrency` is
+  enforced; saturation raises `AGENT-3008_SANDBOX_LIMIT` with the dimension and
+  `retryAt`, never a silent degradation.
+- **Durable kill switches**: persisted in the adapter, reloaded on restart and
+  visible to every instance; activation and release are audited and emit
+  observability gauges.
+- **Size caps** (`limits.*`): goal, input, tool arguments, tool result, step
+  content, memory context and approval reason. Hard caps fail with
+  `AGENT-4018_CONTEXT_LIMIT_EXCEEDED`; step truncation is explicit and stores
+  `truncated`, `originalLength`, `contentHash` and `limitCategory`.
+- **Evaluation baselines**: versioned dataset id/version/hash/classification,
+  exact/contains/regex/tool matchers, baseline score/cost/latency comparison,
+  `AGENT-7003_EVAL_BASELINE_MISSING` and stable JSON reports for CI.
+- **Outbox and jobs**: lifecycle events are journaled in an idempotent outbox
+  with deduplication, bounded retries, backoff and a dead-letter queue.
+- **Diagnostics**: `/agents/diagnostics` covers model provider, observability,
+  quotas, kill switches, legal holds, audit chain, adapter operation matrix and
+  duplicate package detection. No secret or PII is exposed.
+- **Approval quorum**: `approval.quorum` (or `AgentApprovalPolicy.quorum`)
+  keeps an approval `pending` until enough distinct approvers accept; a denial is
+  immediate and a repeated approver does not count twice.
+- **Release readiness**: D1–D15, independent threat-model review, legal
+  retention/residency, DSR owner, quorum and reference NFR are verified by
+  signed attestations. See [Release readiness](./docs/release-readiness.md);
+  `raiton agent readiness` blocks until every external signature is present.
+- **NFR harness**: `bun run benchmark:nfr` measures health p95, run p95,
+  concurrency, kill-switch propagation, quota refusal and restart RPO/RTO; use
+  `--environment reference --output release/nfr.json` for certification.
+
 ## Commands
 
 ```bash
-bun test tests          # 73 tests
+bun test tests          # 103 tests
 bun run typecheck       # tsc --noEmit
 bun source/bin/index.ts agent capabilities --json
+bun source/bin/index.ts agent diagnostics --json
+bun source/bin/index.ts agent audit --export --json
+bun source/bin/index.ts agent retention --json
+bun source/bin/index.ts agent studio --json
+bun source/bin/index.ts agent readiness --json
 bun source/bin/index.ts agent init --dry-run --json
 ```
 

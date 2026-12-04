@@ -25,6 +25,17 @@ describe("public package surface", () => {
     expect(Agents.MemoryMcpTransport).toBeDefined()
     expect(Agents.SqlAgentsAdapter).toBeDefined()
     expect(Agents.StrictReplayModel).toBeDefined()
+    expect(Agents.ObservabilityService).toBeDefined()
+    expect(Agents.AuditService).toBeDefined()
+    expect(Agents.GovernanceService).toBeDefined()
+    expect(Agents.QuotaService).toBeDefined()
+    expect(Agents.OutboxService).toBeDefined()
+    expect(Agents.buildStudioResources).toBeDefined()
+    expect(Agents.AgentsQueryResolver).toBeDefined()
+    expect(Agents.contractSnapshot).toBeDefined()
+    expect(Agents.signAttestation).toBeDefined()
+    expect(Agents.evaluateReadiness).toBeDefined()
+    expect(Agents.DECISION_CATALOG.length).toBe(15)
   })
 
   it("exposes stable contracts and persistence plans", () => {

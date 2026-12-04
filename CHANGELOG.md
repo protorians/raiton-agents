@@ -5,6 +5,50 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le
 versionnage suit [SemVer](https://semver.org/lang/fr/). La version du contrat
 public (`CONTRACT_VERSION`) est suivie séparément de la version du paquet.
 
+## [0.4.0] - 2026-12-04
+
+Gouvernance et exploitation : observabilité, audit infalsifiable, rétention/DSR,
+quotas, kill switch durable, Studio, GraphQL, plafonds de taille, baselines,
+outbox, matrice d'adaptateur, snapshots de contrats et diagnostic élargi.
+
+### Ajouts
+
+- **Observabilité** : métriques, histogrammes, jauges, spans W3C
+  (`traceparent`), échantillonnage, alertes et logs filtrés par liste blanche.
+- **Audit** : chaîne SHA-256 append-only, `verify()`, `export()` et
+  `verifyExport()`; toute réécriture lève `AGENT-5010_AUDIT_CHAIN_BROKEN`.
+- **Gouvernance** : matrice classification/rétention, purge en cascade prouvée,
+  legal hold prioritaire, export/anonymisation/suppression DSR, hooks
+  `vault`/`compliance`.
+- **Quotas et backpressure** : débits tenant/agent/outil, concurrence globale,
+  tenant et agent, `reject` ou `queue`, erreur `AGENT-3008_SANDBOX_LIMIT`.
+- **Kill switch durable** : persistance, rechargement, partage entre instances,
+  preuve d'activation/levée.
+- **Surfaces** : ressources Studio générées, résolveurs GraphQL, commandes CLI
+  `diagnostics`, `kill`, `revive`, `audit`, `retention`, `dsr`, `studio`,
+  `outbox`, routes REST et actions CQRS associées.
+- **Plafonds** : `limits.*`, erreur `AGENT-4018_CONTEXT_LIMIT_EXCEEDED`,
+  troncature explicite hashée (`truncated`, `originalLength`, `contentHash`,
+  `limitCategory`), budget de tokens mémoire.
+- **Évaluation** : datasets versionnés/classifiés, matchers exact/contains/regex/
+  tool/absentTool, baselines, comparaison score/coût/latence, rapport JSON stable.
+- **Outbox** : journal idempotent des événements, déduplication, retries,
+  backoff, dead-letter et replay.
+- **Contrats** : matrice d'opérations d'adaptateur, snapshots versionnés vérifiés
+  en CI, détection de double paquet et montage idempotent.
+- **Diagnostic** : fournisseur de modèle, observabilité, quotas, kill switches,
+  legal holds, audit, matrice d'adaptateur et copies physiques.
+- **Quorum d'approbation** : `approval.quorum` / `AgentApprovalPolicy.quorum`,
+  décisions multiples, refus immédiat, idempotence par approbateur.
+- **Readiness de release** : attestations signées HMAC-SHA256, registre D1–D15,
+  `agent decide`, `agent attest`, `agent readiness`, porte REST/CQRS/GraphQL.
+- **NFR** : harnais `benchmark:nfr` (latence, concurrence, propagation kill
+  switch, quota, RPO/RTO) et cibles vérifiées.
+- **Sécurité/conformité** : `docs/threat-model.md` et
+  `docs/release-readiness.md` bilingues comme entrées de revue externe.
+- **Documentation** : `docs/operations.md` et `docs/operations.fr.md`,
+  README/llms/AGENTS alignés.
+
 ## [0.3.0] - 2026-12-04
 
 Multi-agent et MCP : handoff borné, délégation on-behalf-of, client et serveur
@@ -119,6 +163,7 @@ approbations humaines, traces masquées et évaluations déterministes.
   encore implémentés ; les activer échoue explicitement.
 - Les ressources Studio et le serveur MCP seront livrés avec leurs modules.
 
-[Unreleased]: https://github.com/protorians/raiton-agents/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/protorians/raiton-agents/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/protorians/raiton-agents/releases/tag/v0.4.0
 [0.3.0]: https://github.com/protorians/raiton-agents/releases/tag/v0.3.0
 [0.1.0]: https://github.com/protorians/raiton-agents/releases/tag/v0.1.0

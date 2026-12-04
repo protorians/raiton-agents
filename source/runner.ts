@@ -40,6 +40,10 @@ import {detectPromptInjection} from "./utils/guardrails.ts"
 import {buildReplayPlan, replayPrefixSteps, StrictReplayModel} from "./replay.ts"
 import type {DelegationService} from "./delegation.ts"
 import type {HandoffService, HandoffRequest, HandoffOutcome} from "./handoff.ts"
+import type {ObservabilityService} from "./observability.ts"
+import type {AuditService} from "./audit.ts"
+import type {QuotaService} from "./quotas.ts"
+import {assertWithin, boundJson, truncateText} from "./bounds.ts"
 
 export interface AgentRunnerDependencies {
   adapter: AgentsAdapter
@@ -53,6 +57,9 @@ export interface AgentRunnerDependencies {
   traces: TraceService
   events: AgentEventPublisher
   delegation?: DelegationService
+  observability?: ObservabilityService
+  audit?: AuditService
+  quotas?: QuotaService
   model?: AgentModel
   now?: () => number
 }
@@ -73,6 +80,8 @@ interface RunState {
   leaseOwner: string
   modelName: string
   toolHashes: Record<string, string>
+  quotaRelease?: () => void
+  span?: ReturnType<ObservabilityService["startSpan"]>
 }
 
 interface StepInput {
@@ -95,9 +104,8 @@ function toJsonValue(value: unknown): JsonValue {
   }
 }
 
-function stringify(value: unknown, max = 8_000): string {
-  const text = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value))
-  return text.length > max ? `${text.slice(0, max)}…` : text
+function stringify(value: unknown): string {
+  return typeof value === "string" ? value : (JSON.stringify(value) ?? String(value))
 }
 
 export class AgentRunner {
@@ -124,6 +132,28 @@ export class AgentRunner {
 
   private iso(ms = this.now()): string {
     return new Date(ms).toISOString()
+  }
+
+  private span(name: string, parent?: string | null) {
+    return this.deps.observability?.startSpan(name, parent)
+  }
+
+  private observeSpan(context: ReturnType<ObservabilityService["startSpan"]> | undefined, startedAt: number, status: "ok" | "error" = "ok"): void {
+    if (!context) return
+    this.deps.observability?.endSpan(context, Math.max(0, this.now() - startedAt), status)
+  }
+
+  private releaseQuota(state: RunState): void {
+    state.quotaRelease?.()
+    state.quotaRelease = undefined
+  }
+
+  private boundStepContent(value: unknown) {
+    return truncateText(value, "stepContent", this.deps.config.limits)
+  }
+
+  private boundToolResult(value: unknown) {
+    return boundJson(value, "toolResult", this.deps.config.limits)
   }
 
   private limits(agent: AgentDefinition, budget?: AgentBudget): RunLimits {
@@ -284,6 +314,8 @@ export class AgentRunner {
     if (!options.goal || !options.goal.trim()) {
       throw new AgentError(AGENT_ERRORS.AGENT_INVALID, {field: "goal"})
     }
+    assertWithin(options.goal, "goal", this.deps.config.limits)
+    assertWithin(JSON.stringify(options.input ?? {}), "input", this.deps.config.limits)
     const context = this.context(options)
     if (this.deps.config.mode === "multi" && !context.tenantId) {
       throw new AgentError(AGENT_ERRORS.IDENTITY_REQUIRED, {field: "tenantId"})
@@ -293,7 +325,6 @@ export class AgentRunner {
     }
 
     await this.deps.identity.assertCanRun(agent, context)
-    this.deps.sandbox.assertOperational([context.tenantId, context.actorId, agent.id, agent.name])
 
     const payloadHash = hashValue({
       agentId: agent.id,
@@ -343,6 +374,18 @@ export class AgentRunner {
     const scopes = await this.effectiveScopes(agent, context, delegationScopes)
     const startedAt = this.iso()
     const limits = this.limits(agent, options.budget)
+    const quotaLease = await this.deps.quotas?.acquireRun({tenantId: context.tenantId, agentId: agent.id})
+    const span = this.span("agent.run", options.traceparent ?? null)
+    this.deps.observability?.inc("agent.runs.started", {agent: agent.name})
+    this.deps.observability?.log("info", "agent.run.started", {
+      runId: null,
+      agentId: agent.id,
+      agentName: agent.name,
+      traceId: span?.traceId,
+      spanId: span?.spanId,
+      traceparent: span?.traceparent,
+      tenantBucket: context.tenantId ? "set" : "none",
+    })
     const runId = crypto.randomUUID()
     const runData = {
       id: runId,
@@ -366,6 +409,10 @@ export class AgentRunner {
       tenantId: context.tenantId ?? null,
       correlationId: context.correlationId ?? null,
       traceId: runId,
+      w3cTraceId: span?.traceId ?? null,
+      spanId: span?.spanId ?? null,
+      traceparent: span?.traceparent ?? null,
+      traceSampled: span?.sampled ?? null,
       idempotencyKey: options.idempotencyKey ?? null,
       payloadHash,
       parentRunId: options.parentRunId ?? null,
@@ -385,6 +432,7 @@ export class AgentRunner {
       endedAt: null,
     } as any
 
+    try {
     let run: AgentRun
     if (options.idempotencyKey && this.deps.adapter.runs.findOrCreate) {
       const outcome = await this.deps.adapter.runs.findOrCreate({
@@ -417,6 +465,8 @@ export class AgentRunner {
       leaseOwner: `runner:${crypto.randomUUID()}`,
       modelName: options.model?.name ?? (options.replay ? "strict-replay" : this.model.name),
       toolHashes: {},
+      quotaRelease: quotaLease?.release,
+      span,
     }
     await this.acquireLease(state)
     await this.deps.events.publish(AGENT_EVENTS.AgentRunStarted, {
@@ -424,6 +474,15 @@ export class AgentRunner {
       agentId: agent.id,
       agentVersion: agent.version,
     }, {tenantId: context.tenantId, actorId: context.actorId, correlationId: context.correlationId})
+    await this.deps.audit?.safeAppend({
+      action: "run.started",
+      subjectType: "run",
+      subjectId: run.id,
+      outcome: "success",
+      tenantId: context.tenantId,
+      actorId: context.actorId,
+      metadata: {agentId: agent.id, agentVersion: agent.version, traceparent: span?.traceparent ?? null},
+    })
     const memory = await this.memoryContext(agent, context)
     const messages: AgentModelMessage[] = [
       {role: "system", content: this.systemPrompt(agent, memory)},
@@ -439,6 +498,21 @@ export class AgentRunner {
     const model = options.model
       ?? (replay ? new StrictReplayModel(buildReplayPlan(replay.trace).script) : this.model)
     return this.loop(agent, state, context, scopes, this.limits(agent, options.budget), messages, model, replay)
+    } catch (error) {
+      quotaLease?.release()
+      this.observeSpan(span, Date.parse(startedAt), "error")
+      this.deps.observability?.inc("agent.runs.failed", {phase: "setup"})
+      await this.deps.audit?.safeAppend({
+        action: "run.failed",
+        subjectType: "run",
+        subjectId: null,
+        outcome: "failure",
+        tenantId: context.tenantId,
+        actorId: context.actorId,
+        metadata: {code: (error as any)?.code ?? "AGENT-9999_INTERNAL_ERROR"},
+      })
+      throw error
+    }
   }
 
   private systemPrompt(agent: AgentDefinition, memory: string): string {
@@ -457,11 +531,14 @@ export class AgentRunner {
   private async memoryContext(agent: AgentDefinition, context: AgentContext): Promise<string> {
     if (!agent.memory.conversation) return ""
     try {
-      return await this.deps.memory.context(agent.id, {
+      const raw = await this.deps.memory.context(agent.id, {
         tenantId: context.tenantId,
         principalId: context.principalId,
         limit: 10,
       })
+      const bounded = truncateText(raw, "memoryContext", this.deps.config.limits)
+      if (bounded.truncated) this.deps.observability?.inc("agent.truncation.total", {category: "memoryContext"})
+      return bounded.text
     } catch {
       return ""
     }
@@ -469,19 +546,31 @@ export class AgentRunner {
 
   private async addStep(state: RunState, input: StepInput, tokens = 0, cost = 0): Promise<AgentStep> {
     const index = state.stepCount
+    const content = this.boundStepContent(input.content)
+    if (content.truncated) {
+      this.deps.observability?.inc("agent.truncation.total", {category: "stepContent"})
+    }
+    const toolResult = input.toolResult !== undefined ? this.boundToolResult(input.toolResult) : undefined
+    if (toolResult?.truncated) {
+      this.deps.observability?.inc("agent.truncation.total", {category: "toolResult"})
+    }
     const step = await this.deps.adapter.steps.create({
       runId: state.run.id,
       index,
       type: input.type,
-      content: input.content,
+      content: content.text,
       toolName: input.toolName ?? null,
       toolArgs: input.toolArgs ?? null,
-      toolResult: input.toolResult,
+      toolResult: toolResult?.value,
       decision: input.decision ?? null,
       durationMs: input.durationMs ?? 0,
       tokens,
       cost,
       tenantId: state.run.tenantId ?? null,
+      truncated: content.truncated || Boolean(toolResult?.truncated),
+      originalLength: content.originalLength,
+      contentHash: content.hash,
+      limitCategory: content.category,
     } as any)
     state.steps.push(step)
     state.stepCount = index + 1
@@ -524,7 +613,7 @@ export class AgentRunner {
       }
       // Kill switch is checked before every turn and every tool, not only at start.
       try {
-        this.deps.sandbox.assertOperational([state.run.tenantId, state.run.actorId, agent.id, agent.name])
+        await this.deps.sandbox.assertOperational([state.run.tenantId, state.run.actorId, agent.id, agent.name])
       } catch (error) {
         return this.fail(state, error as AgentError)
       }
@@ -641,12 +730,21 @@ export class AgentRunner {
     // A kill switch or cancellation is checked immediately before the tool,
     // even if it was activated while the model was thinking.
     try {
-      this.deps.sandbox.assertOperational([state.run.tenantId, state.run.actorId, agent.id, agent.name])
+      await this.deps.sandbox.assertOperational([state.run.tenantId, state.run.actorId, agent.id, agent.name])
     } catch (error) {
       return this.fail(state, error as AgentError)
     }
     if (this.remaining(state, limits) <= 0) {
       return this.fail(state, AGENT_ERRORS.RUN_TIMEOUT, {timeoutMs: limits.timeoutMs})
+    }
+    const boundedArgs = boundJson(call.arguments, "toolArguments", this.deps.config.limits)
+    if (boundedArgs.truncated) {
+      return this.fail(state, AGENT_ERRORS.CONTEXT_LIMIT_EXCEEDED, {
+        category: "toolArguments",
+        size: boundedArgs.originalLength,
+        limit: this.deps.config.limits.toolArguments,
+        tool: tool.name,
+      })
     }
 
     if (replay) {
@@ -694,7 +792,7 @@ export class AgentRunner {
       } as any)
       await this.deps.adapter.invocations.update(invocation.id, {
         status: "completed",
-        result,
+        result: this.boundToolResult(result).value,
         durationMs: 0,
       })
       await this.addStep(state, {
@@ -712,7 +810,7 @@ export class AgentRunner {
         toolResult: result,
       })
       messages.push({role: "assistant", content: `Appel de l'outil ${tool.name}(${JSON.stringify(call.arguments)})`})
-      messages.push({role: "tool", toolName: tool.name, content: stringify(result)})
+      messages.push({role: "tool", toolName: tool.name, content: this.boundStepContent(stringify(result)).text})
       state.toolCallCount += 1
       state.toolHashes[tool.name] = tool.hash ?? ""
       await this.updateRun(state, {
@@ -784,6 +882,7 @@ export class AgentRunner {
         requestedBy: context.actorId ?? context.principalId ?? null,
         tenantId: context.tenantId,
         ttlSeconds: agent.approval.ttlSeconds,
+        quorum: agent.approval.quorum,
       })
       await this.addStep(state, {
         type: "approval",
@@ -793,7 +892,18 @@ export class AgentRunner {
         decision: "approval_required",
       }, tokens, cost)
       await this.releaseLease(state)
+      this.releaseQuota(state)
       await this.updateRun(state, {status: "awaiting_approval", leaseOwner: null, leaseExpiresAt: null})
+      this.deps.observability?.gauge("agent.approvals.pending", 1, {tool: tool.name})
+      await this.deps.audit?.safeAppend({
+        action: "approval.requested",
+        subjectType: "approval",
+        subjectId: approval.id,
+        outcome: "success",
+        tenantId: state.run.tenantId,
+        actorId: state.run.actorId,
+        metadata: {runId: state.run.id, tool: tool.name, expiresAt: approval.expiresAt},
+      })
       await this.deps.events.publish(AGENT_EVENTS.AgentApprovalRequested, {
         runId: state.run.id,
         approvalId: approval.id,
@@ -833,6 +943,7 @@ export class AgentRunner {
     }
     try {
       const started = this.now()
+      await this.deps.quotas?.acquireTool({tenantId: context.tenantId, toolName: tool.name})
       const execution = await this.deps.tools.execute(
         tool,
         call.arguments,
@@ -842,6 +953,7 @@ export class AgentRunner {
       state.activeMs += Math.max(0, this.now() - started)
       this.releaseBudget(state, estimate)
       await this.updateRun(state, {activeMs: state.activeMs})
+      this.deps.observability?.observe("agent.tool.duration_ms", execution.durationMs, {tool: tool.name, status: "ok"})
       const injection = detectPromptInjection(execution.result)
       if (this.deps.config.tools.promptInjection === "block" && injection.length > 0) {
         await this.deps.adapter.invocations.update(invocation.id, {
@@ -870,7 +982,7 @@ export class AgentRunner {
       const result = toJsonValue(execution.result)
       await this.deps.adapter.invocations.update(invocation.id, {
         status: "completed",
-        result,
+        result: this.boundToolResult(result).value,
         durationMs: execution.durationMs,
       })
       await this.addStep(state, {
@@ -888,7 +1000,7 @@ export class AgentRunner {
         toolResult: result,
       })
       messages.push({role: "assistant", content: `Appel de l'outil ${tool.name}(${JSON.stringify(call.arguments)})`})
-      messages.push({role: "tool", toolName: tool.name, content: stringify(result)})
+      messages.push({role: "tool", toolName: tool.name, content: this.boundStepContent(stringify(result)).text})
       state.toolCallCount += 1
       state.toolHashes[tool.name] = tool.hash ?? ""
       await this.updateRun(state, {
@@ -906,6 +1018,7 @@ export class AgentRunner {
     } catch (error: unknown) {
       this.releaseBudget(state, estimate)
       const message = (error as any)?.message ?? String(error)
+      this.deps.observability?.inc("agent.tool.failed", {tool: tool.name})
       await this.deps.adapter.invocations.update(invocation.id, {
         status: error instanceof TimeoutError ? "timeout" : "failed",
         error: message,
@@ -928,6 +1041,22 @@ export class AgentRunner {
       endedAt: this.iso(),
       leaseOwner: null,
       leaseExpiresAt: null,
+    })
+    this.releaseQuota(state)
+    this.deps.observability?.inc("agent.runs.completed", {agent: agent.name})
+    this.deps.observability?.observe("agent.run.duration_ms", this.now() - Date.parse(state.run.startedAt), {status: "completed"})
+    this.deps.observability?.observe("agent.run.tokens", state.run.tokens, {agent: agent.name})
+    this.deps.observability?.observe("agent.run.cost", state.run.cost, {agent: agent.name})
+    this.deps.observability?.inc("agent.tool.calls", {}, state.run.toolCallCount)
+    this.observeSpan(state.span, Date.parse(state.run.startedAt), "ok")
+    await this.deps.audit?.safeAppend({
+      action: "run.completed",
+      subjectType: "run",
+      subjectId: state.run.id,
+      outcome: "success",
+      tenantId: state.run.tenantId,
+      actorId: state.run.actorId,
+      metadata: {tokens: state.run.tokens, cost: state.run.cost, steps: state.run.stepCount},
     })
     await this.rememberTurn(agent, state, context, result)
     const trace = await this.deps.traces.record(state.run, state.steps, {
@@ -981,6 +1110,22 @@ export class AgentRunner {
       endedAt: this.iso(),
       leaseOwner: null,
       leaseExpiresAt: null,
+    })
+    this.releaseQuota(state)
+    this.deps.observability?.inc("agent.runs.failed", {code: error.code})
+    if (status === "budget_exhausted") this.deps.observability?.inc("agent.budget.exhausted", {code: error.code})
+    this.deps.observability?.observe("agent.run.duration_ms", this.now() - Date.parse(state.run.startedAt), {status})
+    this.deps.observability?.observe("agent.run.tokens", state.run.tokens, {status})
+    this.deps.observability?.observe("agent.run.cost", state.run.cost, {status})
+    this.observeSpan(state.span, Date.parse(state.run.startedAt), "error")
+    await this.deps.audit?.safeAppend({
+      action: "run.failed",
+      subjectType: "run",
+      subjectId: state.run.id,
+      outcome: status === "cancelled" ? "refused" : "failure",
+      tenantId: state.run.tenantId,
+      actorId: state.run.actorId,
+      metadata: {code: error.code, status},
     })
     const trace = await this.deps.traces.record(state.run, state.steps, {
       model: state.modelName,
@@ -1069,6 +1214,25 @@ export class AgentRunner {
       decision: decided.status,
       ...(decided.decidedBy ? {decidedBy: decided.decidedBy} : {}),
     }, {tenantId: run.tenantId, actorId: decided.decidedBy ?? run.actorId, correlationId: run.correlationId})
+    await this.deps.audit?.safeAppend({
+      action: "approval.decided",
+      subjectType: "approval",
+      subjectId: decided.id,
+      outcome: decided.status === "approved" ? "success" : "refused",
+      tenantId: run.tenantId,
+      actorId: decided.decidedBy ?? run.actorId,
+      metadata: {runId: run.id, tool: decided.toolName, decision: decided.status},
+    })
+    this.deps.observability?.gauge("agent.approvals.pending", 0, {tool: decided.toolName})
+
+    if (decided.status === "pending") {
+      const steps = await this.stepsFor(run.id)
+      const trace = await this.deps.traces.record(run, steps, {
+        model: this.model.name,
+        toolHashes: run.toolHashes ?? {},
+      })
+      return {run, steps, trace, approval: decided, result: null}
+    }
 
     const agent = await this.deps.registry.get(run.agentId, run.agentVersion, run.tenantId)
     const context: AgentContext = {
@@ -1079,6 +1243,7 @@ export class AgentRunner {
       scopes: [],
     }
     const state = this.stateFrom(run, await this.stepsFor(run.id))
+    state.span = this.span("agent.run.resume", run.traceparent ?? null)
     const requested = await this.deps.adapter.invocations.findOne({
       runId: run.id,
       toolName: decided.toolName,
@@ -1103,12 +1268,25 @@ export class AgentRunner {
 
     // Re-authorize the agent, identity, scopes and kill switch on resume.
     await this.deps.identity.assertCanRun(agent, context)
-    this.deps.sandbox.assertOperational([context.tenantId, context.actorId, agent.id, agent.name])
+    await this.deps.sandbox.assertOperational([context.tenantId, context.actorId, agent.id, agent.name])
     const scopes = await this.effectiveScopes(agent, context)
     const limits = run.limits ?? this.limits(agent)
-    await this.acquireLease(state)
+    const quotaLease = await this.deps.quotas?.acquireRun({tenantId: context.tenantId, agentId: agent.id})
+    state.quotaRelease = quotaLease?.release
+    try {
+      await this.acquireLease(state)
+    } catch (error) {
+      this.releaseQuota(state)
+      throw error
+    }
 
-    const tool = await this.deps.tools.get(decided.toolName)
+    let tool: ToolDefinition
+    try {
+      tool = await this.deps.tools.get(decided.toolName)
+    } catch (error) {
+      this.releaseQuota(state)
+      throw error
+    }
     if (decided.toolVersion && tool.version && decided.toolVersion !== tool.version) {
       return this.fail(state, AGENT_ERRORS.APPROVAL_BINDING_MISMATCH, {
         approvalId: decided.id,
@@ -1188,7 +1366,7 @@ export class AgentRunner {
       if (requested) {
         await this.deps.adapter.invocations.update(requested.id, {
           status: "completed",
-          result,
+          result: this.boundToolResult(result).value,
           durationMs: execution.durationMs,
         })
       }
@@ -1225,6 +1403,7 @@ export class AgentRunner {
     } catch (error: unknown) {
       this.releaseBudget(state, estimate)
       const message = (error as any)?.message ?? String(error)
+      this.deps.observability?.inc("agent.tool.failed", {tool: tool.name})
       if (requested) {
         await this.deps.adapter.invocations.update(requested.id, {status: "failed", error: message})
       }

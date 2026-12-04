@@ -1,0 +1,12 @@
+{
+  "environment": "reference",
+  "generatedAt": "2026-01-01T00:00:00.000Z",
+  "health": {"p95Ms": 150},
+  "runs": {"p95Ms": 250},
+  "concurrency": {"failures": 0},
+  "killSwitchPropagation": {"ok": true},
+  "quotaRefusal": {"ok": true},
+  "recovery": {"rpo": 0, "rtoMs": 120000},
+  "passed": true,
+  "failures": []
+}

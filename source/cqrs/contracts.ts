@@ -9,6 +9,8 @@ const ctx = {
   scopes: t.optional(t.array(t.string())),
 }
 
+const {principalId: _ctxPrincipalId, ...ctxWithoutPrincipal} = ctx
+
 export const RunAgentCommand = defineCommand({
   name: "agent.run",
   version: 1,
@@ -18,6 +20,7 @@ export const RunAgentCommand = defineCommand({
     input: t.optional(t.any()),
     budget: t.optional(t.any()),
     delegationToken: t.optional(t.string()),
+    traceparent: t.optional(t.string()),
     ...ctx,
   }),
 })
@@ -53,6 +56,9 @@ export const EvalAgentCommand = defineCommand({
     agent: t.string(),
     scenarios: t.any(),
     gate: t.optional(t.boolean()),
+    baselineId: t.optional(t.string()),
+    requireBaseline: t.optional(t.boolean()),
+    publishBaseline: t.optional(t.boolean()),
     ...ctx,
   }),
 })
@@ -181,6 +187,54 @@ export const ListMcpServersQuery = defineQuery({
   payload: t.object({...ctx}),
 })
 
+export const DiagnosticsQuery = defineQuery({
+  name: "agent.diagnostics",
+  version: 1,
+  payload: t.object({...ctx}),
+})
+
+export const KillSwitchCommand = defineCommand({
+  name: "agent.kill",
+  version: 1,
+  payload: t.object({target: t.string(), reason: t.string(), ...ctx}),
+})
+
+export const ReviveSwitchCommand = defineCommand({
+  name: "agent.revive",
+  version: 1,
+  payload: t.object({target: t.string(), ...ctx}),
+})
+
+export const AuditVerifyQuery = defineQuery({
+  name: "agent.audit.verify",
+  version: 1,
+  payload: t.object({...ctx}),
+})
+
+export const AuditExportQuery = defineQuery({
+  name: "agent.audit.export",
+  version: 1,
+  payload: t.object({...ctx}),
+})
+
+export const RetentionPurgeCommand = defineCommand({
+  name: "agent.retention.purge",
+  version: 1,
+  payload: t.object({...ctx}),
+})
+
+export const DsrExportQuery = defineQuery({
+  name: "agent.dsr.export",
+  version: 1,
+  payload: t.object({...ctxWithoutPrincipal, principalId: t.string()}),
+})
+
+export const ReadinessQuery = defineQuery({
+  name: "agent.readiness",
+  version: 1,
+  payload: t.object({evidence: t.optional(t.any()), ...ctx}),
+})
+
 export const AGENT_CONTRACTS = [
   RunAgentCommand,
   ApproveAgentCommand,
@@ -201,4 +255,12 @@ export const AGENT_CONTRACTS = [
   ListHandoffsQuery,
   ListDelegationsQuery,
   ListMcpServersQuery,
+  DiagnosticsQuery,
+  KillSwitchCommand,
+  ReviveSwitchCommand,
+  AuditVerifyQuery,
+  AuditExportQuery,
+  RetentionPurgeCommand,
+  DsrExportQuery,
+  ReadinessQuery,
 ]

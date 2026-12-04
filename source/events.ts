@@ -1,6 +1,7 @@
 import {defineEvent, t} from "raiton/contracts"
 import {EventBus} from "raiton/core"
 import type {AgentEventMetadata} from "./types.ts"
+import type {OutboxService} from "./jobs.ts"
 
 const envelope = {
   eventId: t.string(),
@@ -196,6 +197,11 @@ export interface AgentLifecycleEvent {
 export class AgentEventPublisher {
   public readonly failures: Array<{event: string; message: string}> = []
   private readonly listeners = new Set<(event: AgentLifecycleEvent) => void>()
+  private readonly outbox?: OutboxService
+
+  constructor(options: {outbox?: OutboxService} = {}) {
+    this.outbox = options.outbox
+  }
 
   onEvent(listener: (event: AgentLifecycleEvent) => void): () => void {
     this.listeners.add(listener)
@@ -211,6 +217,23 @@ export class AgentEventPublisher {
       ...(metadata.correlationId ? {correlationId: metadata.correlationId} : {}),
       ...payload,
     }
+    let outboxId: string | null = null
+    if (this.outbox) {
+      try {
+        const record = await this.outbox.enqueue(
+          `event:${event.name}`,
+          envelope as any,
+          {
+            deduplicationKey: `event:${envelope.eventId}`,
+            tenantId: metadata.tenantId ?? null,
+            correlationId: metadata.correlationId ?? null,
+          },
+        )
+        outboxId = record.id
+      } catch (error: any) {
+        this.failures.push({event: `${event.name}@${event.version}:outbox`, message: String(error?.message ?? error)})
+      }
+    }
     for (const listener of this.listeners) {
       try {
         listener({name: event.name, payload: envelope})
@@ -220,9 +243,15 @@ export class AgentEventPublisher {
     }
     try {
       await EventBus.current.publish(event as any, envelope as any, metadata.correlationId ? {correlationId: metadata.correlationId} : {})
+      if (outboxId && this.outbox) {
+        await this.outbox.markDispatched(outboxId).catch(() => undefined)
+      }
       return true
     } catch (error: any) {
       this.failures.push({event: `${event.name}@${event.version}`, message: String(error?.message ?? error)})
+      if (outboxId && this.outbox) {
+        await this.outbox.markFailed(outboxId, error).catch(() => undefined)
+      }
       return false
     }
   }

@@ -26,7 +26,7 @@ bunx raiton agent eval assistant --dataset ./agents/evals/demo.json
 
 ## Capacités
 
-| Capacité | Statut en `0.3.0` | Description |
+| Capacité | Statut en `0.4.0` | Description |
 |---|---|---|
 | `foundation` | ✅ | Noyau, configuration validée, adaptateur mémoire, plugin, diagnostic et migrations. |
 | `definitions` | ✅ | Artifacts `*.agent.ts`, `@Agent`/`@Tool`/`@Memory`, versions immuables et harvester. |
@@ -195,10 +195,11 @@ ne prétend jamais être identique. Le run d'origine n'est jamais modifié.
 
 ## Surfaces
 
-- **REST** : `/agents/health`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`, `/agents/handoff`, `/agents/handoffs`, `/agents/delegations`, `/agents/mcp/servers`, `/agents/mcp/discover`, `/agents/mcp/call`.
-- **CQRS** : `agent.run`, `agent.approve`, `agent.cancel`, `agent.replay`, `agent.eval`, `agent.inspect`, `agent.trace`, `agent.list`, `agent.runs`, `agent.approvals`, `agent.handoff`, `agent.delegate`, `agent.delegate.revoke`, `agent.mcp.trust`, `agent.mcp.discover`, `agent.mcp.call`, `agent.mcp.servers`.
-- **CLI** : `raiton agent init|doctor|capabilities|list|new|run|inspect|eval|replay|handoff|delegate|revoke-delegation|generate|mcp trust|mcp discover|mcp call|mcp list|serve`.
-- **Studio** : ressources générées depuis les contrats (avec le module Studio).
+- **REST** : `/agents/health`, `/agents/diagnostics`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`, `/agents/handoff`, `/agents/handoffs`, `/agents/delegations`, `/agents/mcp/servers`, `/agents/mcp/discover`, `/agents/mcp/call`, `/agents/kill`, `/agents/revive`, `/agents/audit`, `/agents/retention`, `/agents/dsr`, `/agents/studio`, `/agents/outbox`, `/agents/readiness`.
+- **CQRS** : `agent.run`, `agent.approve`, `agent.cancel`, `agent.replay`, `agent.eval`, `agent.inspect`, `agent.trace`, `agent.list`, `agent.runs`, `agent.approvals`, `agent.handoff`, `agent.delegate`, `agent.delegate.revoke`, `agent.mcp.trust`, `agent.mcp.discover`, `agent.mcp.call`, `agent.mcp.servers`, `agent.diagnostics`, `agent.kill`, `agent.revive`, `agent.audit.verify`, `agent.audit.export`, `agent.retention.purge`, `agent.dsr.export`, `agent.readiness`.
+- **GraphQL** : requêtes `agents`, `runs`, `inspectRun`, `approvals`, `trace`, `evaluations`, `diagnostics`, `auditTrail`, `retention` ; mutations `runAgent`, `approveAgent`, `cancelRun`, `replayRun`, `evaluateAgent`, `activateKillSwitch`, `releaseKillSwitch`, `dsrExport`.
+- **CLI** : `raiton agent init|doctor|diagnostics|capabilities|list|new|run|inspect|eval|replay|handoff|delegate|revoke-delegation|generate|kill|revive|audit|retention|dsr|decide|attest|readiness|studio|outbox|mcp trust|mcp discover|mcp call|mcp list|serve`.
+- **Studio** : `kernel.studio()` génère les ressources liste/détail/actions depuis les mêmes contrats (WCAG 2.2 AA, libellés internationalisables).
 - **Serveur MCP** : `agent.run`, `agent.inspect`, `agent.list`, `agent.approve`, `agent.cancel`, `agent.replay`, avec scopes `agents:*` et limitation de débit.
 
 ## Architecture
@@ -215,7 +216,11 @@ ne prétend jamais être identique. Le run d'origine n'est jamais modifié.
 | `source/handoff.ts`, `delegation.ts` | Handoff multi-agent borné et jetons on-behalf-of. |
 | `source/mcp-client.ts`, `mcp-server.ts` | Client MCP de confiance et serveur d'agents scopé. |
 | `source/replay.ts` | Plan de replay déterministe depuis les traces enregistrées. |
-| `source/traces.ts`, `evals.ts` | Traces masquées et porte d'évaluation. |
+| `source/traces.ts`, `evals.ts` | Traces masquées, porte d'évaluation, baselines versionnées et rapports stables. |
+| `source/observability.ts`, `audit.ts` | Métriques/spans/contexte W3C et preuves d'audit hashées. |
+| `source/governance.ts`, `quotas.ts`, `jobs.ts` | Rétention/DSR/legal hold, quotas/backpressure et outbox/DLQ. |
+| `source/studio.ts`, `graphql/` | Ressources Studio générées et résolveurs GraphQL partageant le kernel. |
+| `source/bounds.ts`, `manifest.ts`, `instance.ts` | Plafonds/troncature prouvée, snapshot de contrats et garde anti-double paquet. |
 | `source/decorators.ts` | `@Agent`, `@Tool`, `@Memory` et harvesting. |
 | `source/cqrs/`, `controllers/`, `http/` | Un handler par action, partagé par toutes les surfaces. |
 | `source/cli/`, `commands/` | Golden path et administration. |
@@ -238,6 +243,11 @@ ne prétend jamais être identique. Le run d'origine n'est jamais modifié.
 11. Un run a un seul writer via un lease CAS ; un lease perdu échoue explicitement.
 12. Les traces sont append-only, versionnées et hashées ; une réécriture est détectée.
 13. Les sorties d'outils, de mémoire et de MCP sont des données, jamais des instructions système.
+14. Les preuves d'audit forment une chaîne SHA-256 ; export et vérification sont disponibles hors ligne.
+15. Le legal hold prime toujours sur la rétention ; une purge ou un DSR produit une preuve.
+16. Les quotas et `sandbox.maxConcurrency` s'appliquent avant exécution, avec backpressure explicite.
+17. La troncature n'est jamais silencieuse : les plafonds sont configurés et hashés dans l'étape.
+18. Un double paquet physique ou un adaptateur incomplet échoue explicitement.
 
 ## Contexte de confiance (CQRS)
 
@@ -276,12 +286,70 @@ d'agent et du plafond de la définition. Un champ client n'est jamais additif.
   `previousTraceId` et `contentHash` ; toute altération lève
   `AGENT-5009_TRACE_HASH_MISMATCH`.
 
+## Gouvernance et exploitation
+
+Voir la référence [Exploitation](./docs/operations.fr.md).
+
+- **Observabilité** (`observability.*`) : compteurs, histogrammes et jauges des
+  runs, latences, tokens, coûts, appels d'outils, approbations, budgets épuisés
+  et kill switches ; le contexte W3C (`traceparent`) est propagé à chaque run.
+  Les labels ne contiennent jamais tenant, principal, prompt ou arguments.
+  L'échantillonnage est configurable ; l'observabilité désactivée n'alloue
+  aucune structure de métrique ou de log.
+- **Chaîne d'audit** (`kernel.audit`) : enregistrements append-only liés par
+  SHA-256 `previousHash`/`hash` ; `verify()`, `export()` et `verifyExport()`
+  détectent toute réécriture (`AGENT-5010_AUDIT_CHAIN_BROKEN`).
+- **Rétention, legal hold et DSR** (`kernel.governance`) : matrice par entité et
+  classification, purge en cascade prouvée, priorité du legal hold, export,
+  anonymisation et suppression d'un principal, hooks `@raiton/vault` et
+  `@raiton/compliance`. Chaque purge ou DSR produit une preuve hashée et une
+  entrée d'audit.
+- **Quotas et backpressure** (`quotas.*`) : débits par tenant, agent et outil,
+  plus concurrence globale, par tenant et par agent. `sandbox.maxConcurrency`
+  est appliqué ; la saturation lève `AGENT-3008_SANDBOX_LIMIT` avec la dimension
+  et `retryAt`, jamais une dégradation silencieuse.
+- **Kill switches durables** : persistés dans l'adaptateur, rechargés au
+  redémarrage et visibles par toutes les instances ; activation et levée sont
+  auditées et exposées en métrique.
+- **Plafonds de taille** (`limits.*`) : objectif, entrée, arguments d'outil,
+  résultat d'outil, contenu d'étape, contexte mémoire et motif d'approbation.
+  Les plafonds durs échouent avec `AGENT-4018_CONTEXT_LIMIT_EXCEEDED` ; la
+  troncature d'étape est explicite et conserve `truncated`, `originalLength`,
+  `contentHash` et `limitCategory`.
+- **Baselines d'évaluation** : dataset versionné (id/version/hash/classification),
+  matchers exact/contains/regex/tool, comparaison score/coût/latence,
+  `AGENT-7003_EVAL_BASELINE_MISSING` et rapports JSON stables pour la CI.
+- **Outbox et jobs** : les événements de cycle de vie passent par une outbox
+  idempotente avec déduplication, retries bornés, backoff et dead-letter.
+- **Diagnostic** : `/agents/diagnostics` couvre fournisseur de modèle,
+  observabilité, quotas, kill switches, legal holds, chaîne d'audit, matrice
+  d'opérations de l'adaptateur et détection de double paquet. Aucun secret ni
+  PII n'est exposé.
+- **Quorum d'approbation** : `approval.quorum` (ou
+  `AgentApprovalPolicy.quorum`) maintient une approbation `pending` jusqu'à ce
+  que le nombre requis d'approbateurs distincts accepte ; un refus est immédiat
+  et un approbateur répété ne compte pas deux fois.
+- **Readiness de release** : D1–D15, revue de menace indépendante, validation
+  juridique rétention/résidence, propriétaire DSR, quorum et NFR de référence
+  sont vérifiés par attestations signées. Voir
+  [Readiness de release](./docs/release-readiness.fr.md) ;
+  `raiton agent readiness` bloque tant que les signatures externes manquent.
+- **Harnais NFR** : `bun run benchmark:nfr` mesure health p95, run p95,
+  concurrence, propagation du kill switch, refus de quota et RPO/RTO de reprise ;
+  utiliser `--environment reference --output release/nfr.json` pour la
+  certification.
+
 ## Commandes
 
 ```bash
-bun test tests          # 73 tests
+bun test tests          # 103 tests
 bun run typecheck       # tsc --noEmit
 bun source/bin/index.ts agent capabilities --json
+bun source/bin/index.ts agent diagnostics --json
+bun source/bin/index.ts agent audit --export --json
+bun source/bin/index.ts agent retention --json
+bun source/bin/index.ts agent studio --json
+bun source/bin/index.ts agent readiness --json
 bun source/bin/index.ts agent init --dry-run --json
 ```
 

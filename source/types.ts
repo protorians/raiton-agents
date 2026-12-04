@@ -236,6 +236,94 @@ export type PlanningStrategy = "react" | "plan-execute" | "router" | "supervisor
 export type ApprovalExpiry = "cancel" | "escalate"
 export type PromptInjectionPolicy = "off" | "flag" | "block"
 
+export type BackpressurePolicy = "reject" | "queue"
+
+export interface QuotaConfig {
+  enabled: boolean
+  tenantPerMinute: number
+  agentPerMinute: number
+  toolPerMinute: number
+  maxConcurrentPerTenant: number
+  maxConcurrentPerAgent: number
+  backpressure: BackpressurePolicy
+  queueTimeoutMs: number
+}
+
+export interface ObservabilityAlertsConfig {
+  failureRate: number
+  cost: number
+  expiredApprovals: number
+  activeKillSwitches: number
+}
+
+export interface ObservabilityConfig {
+  enabled: boolean
+  sampleRate: number
+  /** Allowed structured log fields; anything else is dropped. */
+  logFields: string[]
+  maxLabelCardinality: number
+  alerts: ObservabilityAlertsConfig
+}
+
+export type SizeLimitCategory =
+  | "goal"
+  | "input"
+  | "toolArguments"
+  | "toolResult"
+  | "stepContent"
+  | "memoryContext"
+  | "approvalReason"
+
+export interface SizeLimitsConfig {
+  goal: number
+  input: number
+  toolArguments: number
+  toolResult: number
+  stepContent: number
+  memoryContext: number
+  approvalReason: number
+}
+
+export type DataClassification = "public" | "internal" | "confidential" | "personal" | "secret"
+
+export type RetentionEntity =
+  | "agents"
+  | "versions"
+  | "runs"
+  | "steps"
+  | "traces"
+  | "invocations"
+  | "memories"
+  | "approvals"
+  | "replays"
+  | "evals"
+  | "handoffs"
+  | "delegations"
+  | "audits"
+
+export interface GovernanceConfig {
+  enabled: boolean
+  retentionDays: Record<RetentionEntity, number>
+  legalHold: boolean
+  dsrOwner: string
+  residency: string
+  residencyByTenant?: Record<string, string>
+  anonymizePrefix: string
+  hooks: {
+    vault: boolean
+    compliance: boolean
+  }
+}
+
+export interface JobsConfig {
+  enabled: boolean
+  maxAttempts: number
+  retryDelayMs: number
+  deduplication: boolean
+  deadLetter: boolean
+}
+
+
 export interface AgentsConfig {
   mode: AgentMode
   capabilities: CapabilityId[]
@@ -256,6 +344,8 @@ export interface AgentsConfig {
     ttlSeconds: number
     onExpiry: ApprovalExpiry
     allowSelfApproval: boolean
+    /** Number of distinct approvers required to approve one action. */
+    quorum: number
   }
   handoff: {
     maxDepth: number
@@ -275,10 +365,16 @@ export interface AgentsConfig {
     deniedTools: string[]
     maxConcurrency: number
   }
+  quotas: QuotaConfig
+  observability: ObservabilityConfig
+  limits: SizeLimitsConfig
+  governance: GovernanceConfig
+  jobs: JobsConfig
   memory: {
     enabled: boolean
     longTerm: boolean
     maxRecords: number
+    maxTokens?: number
     ttlDays: number
   }
   traces: {
@@ -292,6 +388,8 @@ export interface AgentsConfig {
     datasetDir: string
     threshold: number
     gate: boolean
+    requireBaseline: boolean
+    regressionTolerance: number
   }
   mcp: {
     client: {
@@ -352,6 +450,7 @@ export interface AgentApprovalPolicy {
   requiredFor: string[]
   ttlSeconds?: number
   onExpiry?: ApprovalExpiry
+  quorum?: number
 }
 
 export interface AgentDefinition extends BaseRecord {
@@ -515,6 +614,13 @@ export interface AgentStep extends BaseRecord {
   tokens: number
   cost: number
   tenantId?: string | null
+  /** True when the recorded content was truncated by a configured size cap. */
+  truncated?: boolean
+  originalLength?: number | null
+  /** Hash of the original (pre-truncation) content, for audit and replay. */
+  contentHash?: string | null
+  /** Size cap category that applied to this step. */
+  limitCategory?: SizeLimitCategory | null
 }
 
 /** Effective hard limits captured when a run starts and reused on resume. */
@@ -549,6 +655,11 @@ export interface AgentRun extends BaseRecord {
   tenantId?: string | null
   correlationId?: string | null
   traceId: string
+  /** W3C Trace Context trace-id (32 hex chars), distinct from the internal trace record id. */
+  w3cTraceId?: string | null
+  spanId?: string | null
+  traceparent?: string | null
+  traceSampled?: boolean | null
   idempotencyKey?: string | null
   payloadHash?: string | null
   parentRunId?: string | null
@@ -585,6 +696,8 @@ export interface AgentRunOptions {
   actorId?: string | null
   tenantId?: string | null
   correlationId?: string | null
+  /** Incoming W3C Trace Context header; a new one is generated when absent. */
+  traceparent?: string | null
   scopes?: string[]
   idempotencyKey?: string | null
   model?: AgentModel
@@ -781,6 +894,13 @@ export interface MemoryQuery {
 
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired"
 
+export interface ApprovalDecisionEntry {
+  decidedBy: string
+  decision: "approved" | "denied"
+  decidedAt: string
+  reason?: string | null
+}
+
 export interface ApprovalRequest extends BaseRecord {
   runId: string
   agentId: string
@@ -800,6 +920,10 @@ export interface ApprovalRequest extends BaseRecord {
   decidedAt?: string | null
   reason?: string | null
   tenantId?: string | null
+  /** Distinct approvers required; 1 by default. */
+  quorum?: number
+  /** Append-only decision entries; a denial is immediate. */
+  decisions?: ApprovalDecisionEntry[]
 }
 
 export interface ApprovalDecision {
@@ -813,12 +937,25 @@ export interface ApprovalDecision {
 // Evaluation
 // ---------------------------------------------------------------------------
 
+export type EvalExpectation =
+  | string
+  | {
+      exact?: string
+      contains?: string
+      regex?: string
+      tool?: string
+      absentTool?: string
+    }
+
 export interface AgentScenario {
   name: string
   goal: string
   input?: JsonObject
   expected?: string
+  expectation?: EvalExpectation
   tools?: string[]
+  absentTools?: string[]
+  critical?: boolean
   principalId?: string | null
   tenantId?: string | null
 }
@@ -833,6 +970,24 @@ export interface AgentEvalResult {
   cost: number
   durationMs: number
   error?: string | null
+  critical?: boolean
+  matcher?: string | null
+}
+
+export interface EvalDatasetInfo {
+  id: string
+  version: string
+  hash: string
+  classification: DataClassification
+}
+
+export interface AgentEvalComparison {
+  baselineId: string
+  scoreDelta: number
+  costDelta: number
+  latencyDeltaMs: number
+  regressions: string[]
+  threshold: number
 }
 
 export interface AgentEvalRun extends BaseRecord {
@@ -845,6 +1000,31 @@ export interface AgentEvalRun extends BaseRecord {
   cost: number
   startedAt: string
   endedAt?: string | null
+  tenantId?: string | null
+  dataset?: EvalDatasetInfo | null
+  baselineId?: string | null
+  comparison?: AgentEvalComparison | null
+  reportHash?: string | null
+}
+
+export interface AgentEvalBaseline extends BaseRecord {
+  agentId: string
+  agentVersion: number
+  dataset: EvalDatasetInfo
+  score: number
+  tokens: number
+  cost: number
+  latencyMs: number
+  results: Array<{
+    scenario: string
+    score: number
+    status: AgentEvalResult["status"]
+    critical: boolean
+    durationMs: number
+    cost: number
+  }>
+  publishedAt: string
+  publishedBy?: string | null
   tenantId?: string | null
 }
 
@@ -897,6 +1077,131 @@ export interface AgentModel {
 export interface AgentModelScriptEntry extends AgentModelResponse {}
 
 // ---------------------------------------------------------------------------
+// Audit, governance, observability and asynchronous jobs
+// ---------------------------------------------------------------------------
+
+export interface AuditRecord extends BaseRecord {
+  sequence: number
+  tenantId?: string | null
+  actorId?: string | null
+  action: string
+  subjectType: string
+  subjectId?: string | null
+  outcome: "success" | "failure" | "refused"
+  payloadHash: string
+  metadata?: JsonObject
+  previousHash: string
+  hash: string
+}
+
+export type LegalHoldScope = "tenant" | "principal" | "agent" | "run" | "all"
+
+export interface LegalHoldRecord extends BaseRecord {
+  scope: LegalHoldScope
+  targetId?: string | null
+  tenantId?: string | null
+  principalId?: string | null
+  reason: string
+  createdBy?: string | null
+  releasedAt?: string | null
+  releasedBy?: string | null
+}
+
+export type DsrKind = "export" | "anonymize" | "delete"
+export type DsrStatus = "completed" | "refused" | "failed"
+
+export interface DsrProof {
+  entity: string
+  deleted: number
+  anonymized: number
+  retained: number
+}
+
+export interface DsrRequestRecord extends BaseRecord {
+  kind: DsrKind
+  tenantId?: string | null
+  principalId: string
+  status: DsrStatus
+  requestedBy?: string | null
+  proof: DsrProof[]
+  hash: string
+  reason?: string | null
+}
+
+export type OutboxStatus = "pending" | "dispatched" | "failed" | "dead_letter"
+
+export interface OutboxRecord extends BaseRecord {
+  topic: string
+  deduplicationKey?: string | null
+  payload: JsonObject
+  status: OutboxStatus
+  attempts: number
+  maxAttempts: number
+  availableAt: string
+  lastError?: string | null
+  dispatchedAt?: string | null
+  tenantId?: string | null
+  correlationId?: string | null
+}
+
+export interface DurableKillSwitchRecord extends BaseRecord {
+  target: string
+  scope: "organization" | "tenant" | "actor" | "agent"
+  reason: string
+  activatedAt: string
+  activatedBy?: string | null
+  releasedAt?: string | null
+  releasedBy?: string | null
+  proofHash: string
+  tenantId?: string | null
+}
+
+export interface MetricPoint {
+  name: string
+  type: "counter" | "histogram" | "gauge"
+  value: number
+  labels: Record<string, string>
+  at: string
+}
+
+export interface SpanContext {
+  traceId: string
+  spanId: string
+  parentSpanId?: string | null
+  sampled: boolean
+  traceparent: string
+}
+
+export interface AlertRecord {
+  name: string
+  status: "ok" | "firing"
+  value: number
+  threshold: number
+  message: string
+  remediation: string
+}
+
+export type AdapterOperation =
+  | "findById"
+  | "findOne"
+  | "findMany"
+  | "count"
+  | "create"
+  | "update"
+  | "compareAndSwap"
+  | "findOrCreate"
+  | "delete"
+  | "clear"
+  | "transaction"
+
+export interface AdapterOperationMatrix {
+  entities: Record<string, AdapterOperation[]>
+  uniqueConstraints: string[][]
+  isolation: string
+  transactional: boolean
+}
+
+// ---------------------------------------------------------------------------
 // Persistence
 // ---------------------------------------------------------------------------
 
@@ -941,6 +1246,15 @@ export interface AgentsAdapter {
   readonly delegations: Repository<DelegationTokenRecord>
   readonly mcpServers: Repository<McpServerRegistration>
   readonly mcpTools: Repository<McpToolSnapshot>
+  /** Optional on legacy adapters; the module falls back to a memory repository. */
+  readonly audits?: Repository<AuditRecord>
+  readonly legalHolds?: Repository<LegalHoldRecord>
+  readonly dsrRequests?: Repository<DsrRequestRecord>
+  readonly evalBaselines?: Repository<AgentEvalBaseline>
+  readonly outbox?: Repository<OutboxRecord>
+  readonly killSwitches?: Repository<DurableKillSwitchRecord>
+  /** Declared operations per entity; required to fail closed before the first query. */
+  readonly operations?: AdapterOperationMatrix
   transaction<T>(fn: (adapter: AgentsAdapter) => Promise<T>): Promise<T>
 }
 
@@ -964,6 +1278,16 @@ export interface AgentsHealthReport {
   migrations: {applied: number; pending: string[]}
   agents: {total: number; active: number}
   checks: HealthCheck[]
+  diagnostics?: {
+    model: string
+    observability: "enabled" | "disabled"
+    quotas: Record<string, {used: number; limit: number}>
+    killSwitches: number
+    legalHolds: number
+    audit: {valid: boolean; records: number}
+    packages: string[]
+    adapterOperations: AdapterOperationMatrix | null
+  }
 }
 
 // ---------------------------------------------------------------------------

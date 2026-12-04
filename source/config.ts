@@ -45,6 +45,7 @@ export const DEFAULT_AGENTS_CONFIG: AgentsConfig = {
     ttlSeconds: 3_600,
     onExpiry: "cancel",
     allowSelfApproval: false,
+    quorum: 1,
   },
   handoff: {
     maxDepth: 3,
@@ -70,10 +71,93 @@ export const DEFAULT_AGENTS_CONFIG: AgentsConfig = {
     deniedTools: [],
     maxConcurrency: 4,
   },
+  quotas: {
+    enabled: true,
+    tenantPerMinute: 600,
+    agentPerMinute: 300,
+    toolPerMinute: 1_200,
+    maxConcurrentPerTenant: 100,
+    maxConcurrentPerAgent: 20,
+    backpressure: "reject",
+    queueTimeoutMs: 1_000,
+  },
+  observability: {
+    enabled: true,
+    sampleRate: 1,
+    logFields: [
+      "event",
+      "code",
+      "status",
+      "runId",
+      "agentId",
+      "agentName",
+      "tool",
+      "decision",
+      "durationMs",
+      "tokens",
+      "cost",
+      "tenantBucket",
+      "correlationId",
+      "traceId",
+      "spanId",
+      "traceparent",
+    ],
+    maxLabelCardinality: 200,
+    alerts: {
+      failureRate: 0.25,
+      cost: 100,
+      expiredApprovals: 10,
+      activeKillSwitches: 1,
+    },
+  },
+  limits: {
+    goal: 32 * 1024,
+    input: 256 * 1024,
+    toolArguments: 1 * 1024 * 1024,
+    toolResult: 1 * 1024 * 1024,
+    stepContent: 8 * 1024,
+    memoryContext: 16 * 1024,
+    approvalReason: 4 * 1024,
+  },
+  governance: {
+    enabled: true,
+    retentionDays: {
+      agents: 0,
+      versions: 0,
+      runs: 30,
+      steps: 30,
+      traces: 30,
+      invocations: 30,
+      memories: 30,
+      approvals: 30,
+      replays: 30,
+      evals: 90,
+      handoffs: 30,
+      delegations: 30,
+      audits: 365,
+    },
+    legalHold: true,
+    dsrOwner: "@raiton/compliance",
+    residency: "global",
+    residencyByTenant: {},
+    anonymizePrefix: "anon",
+    hooks: {
+      vault: false,
+      compliance: false,
+    },
+  },
+  jobs: {
+    enabled: true,
+    maxAttempts: 3,
+    retryDelayMs: 1_000,
+    deduplication: true,
+    deadLetter: true,
+  },
   memory: {
     enabled: true,
     longTerm: false,
     maxRecords: 1_000,
+    maxTokens: 4_000,
     ttlDays: 30,
   },
   traces: {
@@ -87,6 +171,8 @@ export const DEFAULT_AGENTS_CONFIG: AgentsConfig = {
     datasetDir: "./agents/evals",
     threshold: 0.8,
     gate: true,
+    requireBaseline: false,
+    regressionTolerance: 0,
   },
   mcp: {
     client: {
@@ -226,6 +312,7 @@ export function resolveAgentsConfig(input: AgentsConfigInput = {}): AgentsConfig
   assertRange(config.planning.maxToolCalls, "planning.maxToolCalls", 0, 1_000)
   assertRange(config.planning.timeoutMs, "planning.timeoutMs", 1_000, 3_600_000)
   assertRange(config.approval.ttlSeconds, "approval.ttlSeconds", 30, 2_592_000)
+  assertRange(config.approval.quorum, "approval.quorum", 1, 20)
   if (!["cancel", "escalate"].includes(config.approval.onExpiry)) {
     throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "approval.onExpiry", value: config.approval.onExpiry})
   }
@@ -244,7 +331,36 @@ export function resolveAgentsConfig(input: AgentsConfigInput = {}): AgentsConfig
     throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "delegation.issuer"})
   }
   assertRange(config.sandbox.maxConcurrency, "sandbox.maxConcurrency", 1, 1_000)
+  assertRange(config.quotas.tenantPerMinute, "quotas.tenantPerMinute", 1, 1_000_000)
+  assertRange(config.quotas.agentPerMinute, "quotas.agentPerMinute", 1, 1_000_000)
+  assertRange(config.quotas.toolPerMinute, "quotas.toolPerMinute", 1, 1_000_000)
+  assertRange(config.quotas.maxConcurrentPerTenant, "quotas.maxConcurrentPerTenant", 1, 100_000)
+  assertRange(config.quotas.maxConcurrentPerAgent, "quotas.maxConcurrentPerAgent", 1, 100_000)
+  if (!["reject", "queue"].includes(config.quotas.backpressure)) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "quotas.backpressure", value: config.quotas.backpressure})
+  }
+  assertRange(config.quotas.queueTimeoutMs, "quotas.queueTimeoutMs", 0, 60_000)
+  assertRange(config.observability.sampleRate, "observability.sampleRate", 0, 1)
+  assertRange(config.observability.maxLabelCardinality, "observability.maxLabelCardinality", 1, 10_000)
+  if (!Array.isArray(config.observability.logFields)) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "observability.logFields"})
+  }
+  for (const key of ["goal", "input", "toolArguments", "toolResult", "stepContent", "memoryContext", "approvalReason"] as const) {
+    assertRange(config.limits[key], `limits.${key}`, 64, 64 * 1024 * 1024)
+  }
+  for (const [entity, days] of Object.entries(config.governance.retentionDays)) {
+    assertRange(days, `governance.retentionDays.${entity}`, 0, 3_650)
+  }
+  if (!config.governance.dsrOwner.trim()) {
+    throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "governance.dsrOwner"})
+  }
+  for (const [tenant, residency] of Object.entries(config.governance.residencyByTenant ?? {})) {
+    if (!String(residency).trim()) throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: `governance.residencyByTenant.${tenant}`})
+  }
+  assertRange(config.jobs.maxAttempts, "jobs.maxAttempts", 1, 100)
+  assertRange(config.jobs.retryDelayMs, "jobs.retryDelayMs", 0, 3_600_000)
   assertRange(config.memory.maxRecords, "memory.maxRecords", 0, 1_000_000)
+  if (config.memory.maxTokens !== undefined) assertRange(config.memory.maxTokens, "memory.maxTokens", 0, 1_000_000)
   assertRange(config.memory.ttlDays, "memory.ttlDays", 0, 3_650)
   assertRange(config.traces.retentionDays, "traces.retentionDays", 0, 3_650)
   assertRange(config.traces.maxSteps, "traces.maxSteps", 1, 1_000_000)
@@ -252,6 +368,7 @@ export function resolveAgentsConfig(input: AgentsConfigInput = {}): AgentsConfig
     throw new AgentError(AGENT_ERRORS.CONFIG_INVALID, {field: "tools.promptInjection", value: config.tools.promptInjection})
   }
   assertRange(config.evals.threshold, "evals.threshold", 0, 1)
+  assertRange(config.evals.regressionTolerance, "evals.regressionTolerance", 0, 1)
   assertRange(config.mcp.client.timeoutMs, "mcp.client.timeoutMs", 100, 600_000)
   assertRange(config.mcp.client.quotaPerMinute, "mcp.client.quotaPerMinute", 1, 1_000_000)
   assertRange(config.mcp.server.rateLimitPerMinute, "mcp.server.rateLimitPerMinute", 1, 1_000_000)

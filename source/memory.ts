@@ -131,10 +131,16 @@ export class AgentMemory {
   async context(agentId: string, context: {tenantId?: string | null; principalId?: string | null; limit?: number} = {}): Promise<string> {
     const records = await this.recall({agentId, ...context})
     if (records.length === 0) return ""
-    return records
-      .reverse()
-      .map(record => `- ${record.key}: ${typeof record.content === "string" ? record.content : JSON.stringify(record.content)}`)
-      .join("\n")
+    const lines: string[] = []
+    let tokens = 0
+    for (const record of records.reverse()) {
+      const line = `- ${record.key}: ${typeof record.content === "string" ? record.content : JSON.stringify(record.content)}`
+      const estimate = Math.ceil(line.length / 4)
+      if ((this.config.memory.maxTokens ?? 4_000) > 0 && tokens + estimate > (this.config.memory.maxTokens ?? 4_000)) break
+      lines.push(line)
+      tokens += estimate
+    }
+    return lines.join("\n")
   }
 
   static content(value: JsonValue): string {
