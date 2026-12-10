@@ -193,6 +193,16 @@ d'approbation enregistrés, vérifie les versions épinglées et échoue sur tou
 expliquée (`AGENT-5008_REPLAY_MISMATCH`). Le replay live expose son manifeste de non-déterminisme et
 ne prétend jamais être identique. Le run d'origine n'est jamais modifié.
 
+## Artifact Bridge
+
+Le Bolt se consomme via l'**Artifact Bridge** Raiton, chemin d'intégration par défaut. Son `package.json` déclare :
+
+```json
+"raiton": { "artifacts": "./source/artifacts.ts" }
+```
+
+Le bridge découvre et monte `AgentsPlugin`, `AgentsController`, `AgentOutboxProcessor`, les handlers CQRS, les événements et les resolvers GraphQL. Le code applicatif n'appelle pas `app.register(new AgentsPlugin())` et ne monte aucun contrôleur à la main. Le plugin programmatique reste disponible via `@raiton/agents/plugin` pour les intégrations hors bridge.
+
 ## Surfaces
 
 - **REST** : `/agents/health`, `/agents/diagnostics`, `/agents/definitions`, `/agents/runs`, `/agents/run`, `/agents/approvals`, `/agents/replay`, `/agents/eval`, `/agents/handoff`, `/agents/handoffs`, `/agents/delegations`, `/agents/mcp/servers`, `/agents/mcp/discover`, `/agents/mcp/call`, `/agents/kill`, `/agents/revive`, `/agents/audit`, `/agents/retention`, `/agents/dsr`, `/agents/studio`, `/agents/outbox`, `/agents/readiness`.
