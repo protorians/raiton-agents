@@ -5,6 +5,12 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le
 versionnage suit [SemVer](https://semver.org/lang/fr/). La version du contrat
 public (`CONTRACT_VERSION`) est suivie séparément de la version du paquet.
 
+## [0.4.1] - 2026-12-21
+
+### Modifié
+
+- Cible Raiton relevée vers `6.22.0-beta.48` (`>=6.22.0-beta.48 <7.0.0`) dans le manifeste, la configuration et la documentation.
+
 ## [0.4.0] - 2026-12-04
 
 Gouvernance et exploitation : observabilité, audit infalsifiable, rétention/DSR,

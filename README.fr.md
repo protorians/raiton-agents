@@ -5,7 +5,7 @@
 [English](./README.md) | **Français**
 
 **Famille** : IA & Agents  
-**Framework cible** : Raiton `6.20.1-beta.42` (`>=6.20.1-beta.42 <7.0.0`)  
+**Framework cible** : Raiton `6.22.0-beta.48` (`>=6.22.0-beta.48 <7.0.0`)  
 **Contrat** : `2.0.0` — voir le [guide de migration 2.0](./docs/migration-2.0.fr.md)
 
 ## Rôle
