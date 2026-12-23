@@ -5,7 +5,7 @@
 **English** | [Français](./README.fr.md)
 
 **Family**: AI & Agents  
-**Target framework**: Raiton `6.22.0-beta.48` (`>=6.22.0-beta.48 <7.0.0`)  
+**Target framework**: Raiton `6.23.2-beta.51` (`>=6.23.2-beta.51 <7.0.0`)  
 **Contract**: `2.0.0` — see the [2.0 migration guide](./docs/migration-2.0.md)
 
 ## Role

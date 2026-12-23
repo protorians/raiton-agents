@@ -61,7 +61,7 @@ export abstract class AgentDomainCommand extends RaitonCommand {
 export default class AgentCommand extends AgentDomainCommand {
   readonly name = "agent"
   readonly description = "Runtime d'agents agent-native (@raiton/agents)"
-  readonly version = "0.4.0"
+  readonly version = "0.4.2"
 
   register(): void {
     const agent = this.agentParent

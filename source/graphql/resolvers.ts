@@ -2,6 +2,7 @@ import "reflect-metadata"
 import {Arg, GqlCurrentUser, Mutation, Query, Resolver} from "raiton/graphql"
 import {t} from "raiton/contracts"
 import type {AuthPrincipal} from "raiton/types"
+import {Hookable} from "raiton/framework"
 import {AgentRuntime} from "../kernel.ts"
 import type {AgentContext} from "../types.ts"
 import {evaluateReadiness, type ReadinessEvidence} from "../readiness.ts"
@@ -26,6 +27,7 @@ function contextOf(principal: AuthPrincipal | null | undefined): AgentContext {
  * GraphQL surface. Every resolver delegates to the same kernel service used by
  * REST, CQRS, MCP and the CLI; none of them re-implements business logic.
  */
+@Hookable()
 @Resolver("AgentsQuery")
 export class AgentsQueryResolver {
   @Query("agents", {description: "Liste les définitions d'agents", args: {status: {name: "status", schema: t.optional(t.string())}, tenantId: {name: "tenantId", schema: t.optional(t.string())}}, scopes: ["agents:read"]})
@@ -110,6 +112,7 @@ export class AgentsQueryResolver {
   }
 }
 
+@Hookable()
 @Resolver("AgentsMutation")
 export class AgentsMutationResolver {
   @Mutation("runAgent", {description: "Exécute un agent", scopes: ["agents:run"]})

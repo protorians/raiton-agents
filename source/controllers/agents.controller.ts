@@ -1,5 +1,5 @@
 import {Authenticate, CurrentUser, Public} from "raiton/auth"
-import {Body, Controllable, Get, HealthCheck, Param, Post, Query, Req} from "raiton/framework"
+import {Body, Controllable, Get, HealthCheck, Hookable, Param, Post, Query, Req} from "raiton/framework"
 import {Input, Output} from "raiton/contracts"
 import type {AuthPrincipal} from "raiton/types"
 import {AgentRuntime} from "../kernel.ts"
@@ -32,6 +32,7 @@ function agents() {
   return AgentRuntime.require()
 }
 
+@Hookable()
 @Controllable("/agents")
 export class AgentsController {
   @Get("/health")

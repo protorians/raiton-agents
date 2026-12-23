@@ -1,4 +1,5 @@
 import {CommandHandler, QueryHandler} from "raiton/cqrs"
+import {Hookable} from "raiton/framework"
 import {AgentRuntime, type AgentKernel} from "../kernel.ts"
 import type {AgentContext, AgentRunOptions} from "../types.ts"
 import {AGENT_ERRORS, AgentError} from "../errors.ts"
@@ -26,6 +27,7 @@ async function runOptions(kernel: AgentKernel, payload: Record<string, any>): Pr
   }
 }
 
+@Hookable()
 @CommandHandler(C.RunAgentCommand)
 export class RunAgentHandler {
   async handle(message: any) {
@@ -34,6 +36,7 @@ export class RunAgentHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.ApproveAgentCommand)
 export class ApproveAgentHandler {
   async handle(message: any) {
@@ -51,6 +54,7 @@ export class ApproveAgentHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.CancelAgentCommand)
 export class CancelAgentHandler {
   async handle(message: any) {
@@ -60,6 +64,7 @@ export class CancelAgentHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.ReplayAgentCommand)
 export class ReplayAgentHandler {
   async handle(message: any) {
@@ -72,6 +77,7 @@ export class ReplayAgentHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.EvalAgentCommand)
 export class EvalAgentHandler {
   async handle(message: any) {
@@ -88,6 +94,7 @@ export class EvalAgentHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.InspectRunQuery)
 export class InspectRunHandler {
   async handle(message: any) {
@@ -97,6 +104,7 @@ export class InspectRunHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.TraceRunQuery)
 export class TraceRunHandler {
   async handle(message: any) {
@@ -106,6 +114,7 @@ export class TraceRunHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.ListAgentsQuery)
 export class ListAgentsHandler {
   async handle(message: any) {
@@ -118,6 +127,7 @@ export class ListAgentsHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.ListRunsQuery)
 export class ListRunsHandler {
   async handle(message: any) {
@@ -132,6 +142,7 @@ export class ListRunsHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.ListApprovalsQuery)
 export class ListApprovalsHandler {
   async handle(message: any) {
@@ -144,6 +155,7 @@ export class ListApprovalsHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.HandoffAgentCommand)
 export class HandoffAgentHandler {
   async handle(message: any) {
@@ -161,6 +173,7 @@ export class HandoffAgentHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.DelegateAgentCommand)
 export class DelegateAgentHandler {
   async handle(message: any) {
@@ -180,6 +193,7 @@ export class DelegateAgentHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.RevokeDelegationCommand)
 export class RevokeDelegationHandler {
   async handle(message: any) {
@@ -187,6 +201,7 @@ export class RevokeDelegationHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.TrustMcpServerCommand)
 export class TrustMcpServerHandler {
   async handle(message: any) {
@@ -208,6 +223,7 @@ export class TrustMcpServerHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.DiscoverMcpServerCommand)
 export class DiscoverMcpServerHandler {
   async handle(message: any) {
@@ -221,6 +237,7 @@ export class DiscoverMcpServerHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.McpCallCommand)
 export class McpCallHandler {
   async handle(message: any) {
@@ -230,6 +247,7 @@ export class McpCallHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.ListHandoffsQuery)
 export class ListHandoffsHandler {
   async handle(message: any) {
@@ -242,6 +260,7 @@ export class ListHandoffsHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.ListDelegationsQuery)
 export class ListDelegationsHandler {
   async handle(message: any) {
@@ -254,6 +273,7 @@ export class ListDelegationsHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.ListMcpServersQuery)
 export class ListMcpServersHandler {
   async handle(message: any) {
@@ -263,6 +283,7 @@ export class ListMcpServersHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.DiagnosticsQuery)
 export class DiagnosticsHandler {
   async handle(_message?: any) {
@@ -270,6 +291,7 @@ export class DiagnosticsHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.KillSwitchCommand)
 export class KillSwitchHandler {
   async handle(message: any) {
@@ -282,6 +304,7 @@ export class KillSwitchHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.ReviveSwitchCommand)
 export class ReviveSwitchHandler {
   async handle(message: any) {
@@ -291,6 +314,7 @@ export class ReviveSwitchHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.AuditVerifyQuery)
 export class AuditVerifyHandler {
   async handle(_message?: any) {
@@ -298,6 +322,7 @@ export class AuditVerifyHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.AuditExportQuery)
 export class AuditExportHandler {
   async handle(_message?: any) {
@@ -305,6 +330,7 @@ export class AuditExportHandler {
   }
 }
 
+@Hookable()
 @CommandHandler(C.RetentionPurgeCommand)
 export class RetentionPurgeHandler {
   async handle(_message?: any) {
@@ -312,6 +338,7 @@ export class RetentionPurgeHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.DsrExportQuery)
 export class DsrExportHandler {
   async handle(message: any) {
@@ -325,6 +352,7 @@ export class DsrExportHandler {
   }
 }
 
+@Hookable()
 @QueryHandler(C.ReadinessQuery)
 export class ReadinessHandler {
   async handle(message: any) {

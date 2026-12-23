@@ -1,5 +1,6 @@
 import "reflect-metadata"
 import {Processor} from "raiton/queues"
+import {Hookable} from "raiton/framework"
 import {AgentRuntime} from "../kernel.ts"
 
 /**
@@ -7,6 +8,7 @@ import {AgentRuntime} from "../kernel.ts"
  * the same idempotent service used by the CLI and the kernel; it never owns a
  * second business path.
  */
+@Hookable()
 @Processor("raiton-agents", {concurrency: 1})
 export class AgentOutboxProcessor {
   async retry(): Promise<{retried: number; deadLetters: number}> {
